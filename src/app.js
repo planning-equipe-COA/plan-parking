@@ -1,0 +1,1221 @@
+// Plan Parking LFML — interface (renderer).
+// Carte vectorielle (data/map-data.js), postes (data/stands-data.js), référentiels (data/ops-data.js).
+// Vols : tableau public de l'aéroport (via window.planAPI, process principal). Postes, blocs, liens de
+// rotation et indisponibilités : saisis ici (st.entries), enregistrés sur le poste. Logique dans lib/core.js.
+(function () {
+  "use strict";
+  const C = window.PlanCore, MAP = window.MAP_DATA, SD = window.STANDS_DATA, OPS = window.OPS_DATA;
+  const STANDS = SD.STANDS, MUA = SD.MUA, PXM = SD.PX_PER_M;
+  const $ = (id) => document.getElementById(id);
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ESC[c]);
+
+  const COLORS = { arriving: "#f59e0b", block: "#22c55e", parked: "#3b82f6", departing: "#f97316" };
+  const THEME = { bg: "#0a0f1a", apron: "#16203a", building: "#2b3856", line: "rgba(148,163,184,0.28)", label: "#64748b", stand: "#93a4bd" };
+  const AREA_LABELS = [
+    ["TERMINAL 1B", 1297, 324, 0, 1], ["TERMINAL 1A", 1054, 321, 0, 1], ["BLOC CENTRAL", 1038, 261, 0, 1], ["TERMINAL 2", 714, 292, 0, 1],
+    ["TWR", 812, 336, 0, 0], ["AVIATION GÉNÉRALE", 222, 700, -75, 1], ["BLOC 40-45", 968, 686, 0, 0], ["BLOC 30-35", 1151, 684, 0, 0], ["BLOC 25", 1336, 709, 0, 0],
+    ["G1", 383, 832, 0, 2], ["G2", 572, 789, 0, 2], ["G3", 839, 688, 0, 2], ["G4", 1054, 684, 0, 2], ["G5", 1266, 690, 0, 2], ["G6", 1398, 717, 0, 2],
+    ["C3", 270, 935, 0, 2], ["C4", 482, 927, 0, 2], ["C4", 744, 916, 0, 2], ["C5", 936, 730, 0, 2], ["C5", 1142, 728, 0, 2], ["C6", 1469, 784, 0, 2],
+    ["L2", 408, 611, 0, 2], ["L3", 510, 380, 0, 2], ["L4", 448, 273, 0, 2],
+  ];
+  const FIT = { x0: 205, y0: 35, x1: 1660, y1: 960 };
+  const GROUP_OF = {};
+  for (const g of OPS.PARKING_GROUPS) for (const p of g.parkings) GROUP_OF[p] = g.name;
+  const ALL_STANDS = Array.from(new Set(Object.keys(STANDS).concat(Object.keys(MUA), Object.keys(GROUP_OF))));
+  // Postes suivis par zone = ceux des groupes de postes (T1, T2, BASC, Large, Mixtes, AG, Fret…)
+  const ZONES = OPS.PARKING_GROUPS;
+  const ZONE_IDS = ZONES.flatMap((g) => g.parkings);
+  const standSort = (a, b) => (parseInt(a, 10) || 999) - (parseInt(b, 10) || 999) || a.localeCompare(b);
+  ALL_STANDS.sort(standSort);
+  const MIN = 60000;
+  // Portes déjà connues (corrections de la Boîte à outils COA) ; le reste se saisit dans « Portes → postes »
+  const DEFAULT_GATES = { "41B": ["1A"], "40B": ["4B"], "20": ["8B", "8C"] };
+  const emptyEntries = () => ({ version: 1, flights: {}, links: {}, unlinks: {}, unavs: [], gates: Object.assign({}, DEFAULT_GATES) });
+
+  const st = {
+    flights: [], entries: emptyEntries(), realEntries: null, feed: null, rots: [], unplaced: [], unavSlots: [],
+    demo: false, mode: "plan", boardKey: "", zonesKey: "", panel: null, fm: null,
+    day: C.dayKey(Date.now()), dayMs: C.dayStart(Date.now()), live: true, t: C.nowMinutes(), playing: false, speed: 5,
+    items: [], tags: true, tab: "moves", query: "",
+    view: { s: 1, ox: 0, oy: 0 }, drawn: [], hover: null, sel: null,
+    dirty: true, lastDraw: 0, lastTick: 0, lastList: -1, listKey: "", lastRebuild: 0,
+    autoFit: true, boardFit: "", drag: null, dropStand: null,
+  };
+  // « Maintenant » d'une saisie : l'heure réelle ; en démonstration, l'heure affichée.
+  const nowMs = () => (st.demo ? st.dayMs + st.t * MIN : Date.now());
+
+  // ── Carte : chemins précalculés ──
+  const P = (arr) => arr.map((d) => new Path2D(d));
+  const paths = { apron: P(MAP.apron), holes: P(MAP.holes), buildings: P(MAP.buildings), lines: P(MAP.lines) };
+  if (SD.APRON_PATCH) { // aire des postes 21-23 (SUP AIP), absente de la carte de base
+    const q = SD.APRON_PATCH.poly;
+    paths.apron.push(new Path2D("M" + q.map((p) => p[0] + " " + p[1]).join("L") + "Z"));
+  }
+
+  const canvas = $("canvas"), ctx = canvas.getContext("2d"), mapEl = $("map");
+  let cw = 0, ch = 0, dpr = 1;
+  // Fenêtre agrandie / plein écran : le plan suit (recadré s'il n'a pas été déplacé, sinon agrandi autour du centre)
+  function resize() {
+    const r = mapEl.getBoundingClientRect(), ow = cw, oh = ch;
+    dpr = window.devicePixelRatio || 1;
+    cw = Math.max(50, Math.floor(r.width)); ch = Math.max(50, Math.floor(r.height));
+    if (ow && oh && (ow !== cw || oh !== ch) && st.mode === "plan") {
+      if (st.autoFit) fit();
+      else {
+        const k = Math.min(cw / ow, ch / oh), v = st.view;
+        const [rx, ry] = [(ow / 2 - v.ox) / v.s, (oh / 2 - v.oy) / v.s];
+        v.s = Math.max(0.35, Math.min(16, v.s * k)); v.ox = cw / 2 - rx * v.s; v.oy = ch / 2 - ry * v.s;
+      }
+    }
+    if (st.mode === "board") st.boardFit = "";
+    canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
+    canvas.style.width = cw + "px"; canvas.style.height = ch + "px";
+    drawLoad();
+    st.dirty = true;
+  }
+  function fit() {
+    const w = FIT.x1 - FIT.x0, h = FIT.y1 - FIT.y0, pad = 16, top = 62; // top : bandeau des zones
+    const s = Math.min((cw - pad * 2) / w, (ch - top - pad) / h);
+    st.view = { s, ox: (cw - w * s) / 2 - FIT.x0 * s, oy: top + (ch - top - pad - h * s) / 2 - FIT.y0 * s };
+    st.autoFit = true; st.dirty = true;
+  }
+  function zoomAt(px, py, k) {
+    st.autoFit = false;
+    const v = st.view, ns = Math.max(0.35, Math.min(16, v.s * k)), f = ns / v.s;
+    v.ox = px - (px - v.ox) * f; v.oy = py - (py - v.oy) * f; v.s = ns;
+    st.dirty = true;
+  }
+  function focusStand(id) {
+    const sd = STANDS[id]; if (!sd) return;
+    st.autoFit = false;
+    if (st.view.s < 1.7) st.view.s = 1.7;
+    const free = $("panel").classList.contains("hidden") ? cw : Math.max(cw - 360, cw * 0.5);
+    st.view.ox = free / 2 - sd[0] * st.view.s; st.view.oy = ch / 2 - sd[1] * st.view.s;
+    st.dirty = true;
+  }
+  const toScreen = (x, y) => [x * st.view.s + st.view.ox, y * st.view.s + st.view.oy];
+  const toRef = (px, py) => [(px - st.view.ox) / st.view.s, (py - st.view.oy) / st.view.s];
+
+  // ── Données ──
+  // Rotations du jour affiché : placées (items) et à placer (unplaced), indisponibilités du jour
+  function rebuild() {
+    const E = st.entries;
+    st.dayMs = C.dayStartOf(st.day);
+    st.rots = C.buildRotations(st.flights, E);
+    const r = C.rotationItems(st.rots, E, st.dayMs, nowMs(), OPS.AIRCRAFT_DIMENSIONS);
+    st.items = r.items; st.unplaced = r.unplaced;
+    st.unavSlots = C.unavailabilitySlots(E.unavs, st.dayMs);
+    st.lastRebuild = Date.now();
+    st.listKey = ""; st.boardKey = ""; st.zonesKey = ""; st.dirty = true;
+    drawLoad(); renderDays(); renderEmpty(); renderTabs();
+  }
+  const activeAt = (t) => {
+    const out = [];
+    for (const it of st.items) { const ph = C.computePhase(it, t); if (ph) out.push({ it, ph }); }
+    return out;
+  };
+
+  // État de chaque poste (libre, occupé, neutralisé, indisponible) à l'instant affiché
+  const statesAt = (t) => C.standStates(st.items, t, { ids: ZONE_IDS, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS, unavSlots: st.unavSlots });
+  const hhmm = (m) => (m >= C.MINUTES_IN_DAY ? "demain" : m <= 0 ? "veille" : C.fmtTime(m));
+
+  // ── Dessin ──
+  function planePath(c, lg, ws) {
+    const hw = Math.max(1.3, lg * 0.052), n = lg / 2, tl = -lg / 2;
+    c.beginPath();
+    c.moveTo(n, 0);
+    c.quadraticCurveTo(n - hw * 0.6, -hw, n - hw * 3.2, -hw);
+    c.lineTo(tl + hw * 4, -hw);
+    c.quadraticCurveTo(tl + hw, -hw * 0.6, tl, 0);
+    c.quadraticCurveTo(tl + hw, hw * 0.6, tl + hw * 4, hw);
+    c.lineTo(n - hw * 3.2, hw);
+    c.quadraticCurveTo(n - hw * 0.6, hw, n, 0);
+    c.closePath();
+    for (const g of [-1, 1]) {
+      c.moveTo(lg * 0.12, g * hw * 0.6); c.lineTo(-lg * 0.10, g * ws / 2); c.lineTo(-lg * 0.17, g * ws / 2); c.lineTo(-lg * 0.10, g * hw * 0.6); c.closePath();
+      c.moveTo(tl + lg * 0.13, g * hw * 0.5); c.lineTo(tl + lg * 0.03, g * ws * 0.19); c.lineTo(tl - lg * 0.005, g * ws * 0.19); c.lineTo(tl + lg * 0.03, g * hw * 0.5); c.closePath();
+    }
+  }
+
+  function drawBase() {
+    const v = st.view, s = v.s;
+    ctx.save();
+    ctx.translate(v.ox, v.oy); ctx.scale(s, s);
+    ctx.fillStyle = THEME.apron; for (const p of paths.apron) ctx.fill(p);
+    ctx.fillStyle = THEME.bg; for (const p of paths.holes) ctx.fill(p);
+    ctx.fillStyle = THEME.building; for (const p of paths.buildings) ctx.fill(p);
+    ctx.strokeStyle = THEME.line; ctx.lineWidth = 1 / s; for (const p of paths.lines) ctx.stroke(p);
+    ctx.restore();
+    // Libellés de zones : typographie de l'app, pas celle de la carte d'origine
+    ctx.save();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const [txt, x, y, rot, kind] of AREA_LABELS) {
+      if (kind === 2 && s < 0.75) continue;
+      const a = toScreen(x, y);
+      const size = kind === 1 ? Math.max(9, Math.min(22, 9.5 * s)) : Math.max(8, Math.min(15, 7 * s));
+      ctx.font = `${kind === 1 ? 700 : 600} ${size}px Inter, system-ui, sans-serif`;
+      ctx.fillStyle = kind === 1 ? "rgba(226,232,240,0.78)" : kind === 2 ? "rgba(125,211,252,0.5)" : THEME.label;
+      ctx.save(); ctx.translate(a[0], a[1]); if (rot) ctx.rotate(rot * Math.PI / 180);
+      ctx.fillText(txt, 0, 0); ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Postes : axe d'entrée, repère d'arrêt et numéro. occ = Map poste -> couleur d'occupation.
+  const BLOCKED = { neutralized: "#64748b", unavailable: "#ef4444" };
+  function drawStands(occ, states) {
+    const s = st.view.s;
+    const size = Math.max(8.5, Math.min(14, 6.4 * s));
+    ctx.save();
+    ctx.lineCap = "round";
+    for (const id of Object.keys(STANDS)) {
+      const sd = STANDS[id], rad = sd[2] * Math.PI / 180, dx = Math.cos(rad), dy = Math.sin(rad);
+      const col = occ.get(id) || BLOCKED[(states.get(id) || {}).state];
+      const hot = st.dropStand === id || (st.sel && st.sel.kind === "stand" && st.sel.id === id) || (st.hover && st.hover.kind === "stand" && st.hover.id === id);
+      const back = sd[3] ? 14 : 26, fwd = sd[3] ? 14 : 5;
+      const a = toScreen(sd[0] - dx * back, sd[1] - dy * back), b = toScreen(sd[0] + dx * fwd, sd[1] + dy * fwd), o = toScreen(sd[0], sd[1]);
+      ctx.strokeStyle = hot ? "#fde047" : (col ? col : "rgba(148,163,184,0.42)");
+      ctx.globalAlpha = col && !hot ? 0.55 : 1;
+      ctx.lineWidth = hot ? 2 : Math.max(1, 0.55 * s);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      const tk = Math.max(2.5, 2.4 * s);
+      ctx.beginPath(); ctx.moveTo(o[0] - dy * tk, o[1] + dx * tk); ctx.lineTo(o[0] + dy * tk, o[1] - dx * tk); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `600 ${size}px Inter, system-ui, sans-serif`;
+    for (const id of Object.keys(STANDS)) {
+      const sd = STANDS[id], l = toScreen(sd[4], sd[5]);
+      if (l[0] < -30 || l[1] < -30 || l[0] > cw + 30 || l[1] > ch + 30) continue;
+      const ss = states.get(id), col = occ.get(id) || BLOCKED[(ss || {}).state];
+      const sel = st.dropStand === id || (st.sel && st.sel.kind === "stand" && st.sel.id === id);
+      const hov = st.hover && st.hover.kind === "stand" && st.hover.id === id;
+      const dropOk = st.drag && st.drag.ok.has(id);
+      const label = id.replace(/[\/._]$/, "");
+      if (sel || hov || col || dropOk) {
+        const w = ctx.measureText(label).width + 8, h = size + 5;
+        ctx.fillStyle = sel ? "#fde047" : hov ? "#e2e8f0" : dropOk ? "#059669" : col;
+        roundRect(l[0] - w / 2, l[1] - h / 2, w, h, 4); ctx.fill();
+        ctx.fillStyle = sel || hov ? "#0a0f1a" : "#ffffff";
+      } else {
+        ctx.fillStyle = ss && ss.state === "free" ? "#6ee7b7" : THEME.stand;
+      }
+      ctx.fillText(label, l[0], l[1] + 0.5);
+    }
+    ctx.restore();
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+
+  function draw(now) {
+    st.dirty = false; st.lastDraw = now;
+    const states = statesAt(st.t);
+    renderZones(states);
+    if (st.mode === "board") {
+      const act = activeAt(st.t);
+      renderKpis(act.filter((a) => a.ph.phase === "parked").length, act.filter((a) => a.ph.phase === "arriving").length, act.filter((a) => a.ph.phase === "departing").length, states);
+      renderBoard(states);
+      $("clock").textContent = C.fmtTime(st.t);
+      if (document.activeElement !== $("slider")) $("slider").value = String(Math.round(st.t));
+      return;
+    }
+    const s = st.view.s, k = PXM * s;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = THEME.bg; ctx.fillRect(0, 0, cw, ch);
+    drawBase();
+
+    const act = activeAt(st.t);
+    const occ = new Map();
+    for (const a of act) {
+      const jb = a.ph.phase === "parked" && a.ph.sinceBlock < C.BLOCK_FLASH_MIN;
+      occ.set(a.it.parking, a.ph.phase === "parked" ? (jb ? COLORS.block : COLORS.parked) : COLORS[a.ph.phase]);
+    }
+    drawStands(occ, states);
+
+    const drawn = [], off = [];
+    let nPark = 0, nArr = 0, nDep = 0;
+    const pulse = (now % 1300) / 1300;
+    for (const a of act) {
+      const it = a.it, ph = a.ph, f = it.v;
+      if (ph.phase === "parked") nPark++; else if (ph.phase === "arriving") nArr++; else nDep++;
+      const sd = STANDS[it.parking];
+      if (!sd) { if (ph.phase === "parked") off.push(it); continue; }
+      const dims = C.typeDims(f.type, OPS.AIRCRAFT_DIMENSIONS);
+      const mode = C.departMode(it.parking, f.type, MUA);
+      const pose = C.aircraftPose(sd, dims, ph, mode, PXM);
+      const sc = toScreen(pose.cx, pose.cy);
+      const justBlocked = ph.phase === "parked" && ph.sinceBlock < C.BLOCK_FLASH_MIN;
+      const color = occ.get(it.parking);
+      const isSel = st.sel && st.sel.kind === "flight" && st.sel.id === f.id;
+      const isHov = st.hover && st.hover.kind === "flight" && st.hover.id === f.id;
+
+      if (justBlocked) { // onde « au bloc »
+        ctx.save();
+        ctx.globalAlpha = (1 - pulse) * 0.8; ctx.strokeStyle = COLORS.block; ctx.lineWidth = Math.max(2, 2 * s);
+        ctx.beginPath(); ctx.arc(sc[0], sc[1], (dims.ws / 2) * k * (0.7 + pulse * 0.9), 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.globalAlpha = pose.alpha;
+      ctx.translate(sc[0], sc[1]); ctx.rotate(pose.hdg); ctx.scale(k, k);
+      if (ph.phase === "departing" && mode === "push" && ph.p < 0.75) { // tracteur de repoussage
+        ctx.fillStyle = "#facc15"; ctx.strokeStyle = "#0a0f1a"; ctx.lineWidth = 0.35;
+        ctx.beginPath(); ctx.rect(dims.lg / 2 + 1.2, -1.7, 5, 3.4); ctx.fill(); ctx.stroke();
+      }
+      planePath(ctx, dims.lg, dims.ws);
+      ctx.lineJoin = "round";
+      ctx.shadowColor = "rgba(0,0,0,0.55)"; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+      ctx.fillStyle = color; ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.strokeStyle = isSel ? "#fde047" : isHov ? "#ffffff" : "rgba(255,255,255,0.55)";
+      ctx.lineWidth = (isSel || isHov ? 2.4 : 1) / Math.max(0.6, Math.min(k, 3));
+      ctx.stroke();
+      ctx.restore();
+      drawn.push({ it, ph, mode, justBlocked, x: sc[0], y: sc[1], r: Math.max(9, Math.max(dims.ws, dims.lg) / 2 * k * 0.8), color, alpha: pose.alpha });
+    }
+    st.drawn = drawn;
+    if (st.tags) drawTags(drawn);
+
+    $("clock").textContent = C.fmtTime(st.t);
+    if (document.activeElement !== $("slider")) $("slider").value = String(Math.round(st.t));
+    renderKpis(nPark, nArr, nDep, states);
+    renderOffMap(off);
+  }
+  function renderKpis(nPark, nArr, nDep, states) {
+    let nFree = 0; for (const x of states.values()) if (x.state === "free") nFree++;
+    const html = `<span class="k-free" title="Postes libres (ni occupés, ni neutralisés, ni indisponibles)"><b>${nFree}</b> libres</span><span><b>${nPark}</b> au poste</span><span class="k-arr"><b>${nArr}</b> arrivée${nArr > 1 ? "s" : ""}</span><span class="k-dep"><b>${nDep}</b> départ${nDep > 1 ? "s" : ""}</span>` +
+      (st.unplaced.length ? `<button class="k-wait" data-act="todo" title="Vols du jour sans poste : clic pour les placer"><b>${st.unplaced.length}</b> à placer</button>` : "");
+    if ($("kpis").innerHTML !== html) $("kpis").innerHTML = html;
+  }
+
+  // ── Zones : bandeau (vue Plan) et tableau (vue Zones) ──
+  const zoneBar = (z, states) => '<span class="zc-bar">' + z.ids.map((id) => `<i class="s-${states.get(id).state}"></i>`).join("") + "</span>";
+  function renderZones(states) {
+    if (st.mode !== "plan") return;
+    const zs = C.zoneSummary(ZONES, states);
+    const html = zs.map((z) => `<button class="zc${z.free ? "" : " full"}" data-zone="${esc(z.name)}" title="${esc(z.name)} : ${z.free} poste${z.free > 1 ? "s" : ""} libre${z.free > 1 ? "s" : ""} sur ${z.total}"><span class="zc-name">${esc(z.shortName)}</span><span class="zc-n"><b>${z.free}</b>/${z.total}</span>${zoneBar(z, states)}</button>`).join("");
+    if (html !== st.zonesKey) { st.zonesKey = html; $("zones").innerHTML = html; }
+  }
+  // Dans une case, une heure seule : fin d'occupation (case pleine) ou prochaine arrivée (case libre)
+  const tileTime = (m) => (m >= C.MINUTES_IN_DAY ? "J+1" : C.fmtTime(m));
+  function tileInfo(id, x) {
+    const f = x.it ? x.it.v : null, nx = x.next;
+    const who = f ? [f.type, f.immat].filter((v) => String(v || "").trim()).join(" · ") || "Type ?" : "";
+    const nextTxt = nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${nx.v.type || "?"} ${nx.v.immat || ""})` : "aucune arrivée prévue ensuite";
+    switch (x.state) {
+      case "occupied": return x.it.sp.openEnd ? { l2: f.type || "Type ?", l3: "?", tip: `Poste ${id} occupé : ${who}, départ non connu` }
+        : { l2: f.type || "Type ?", l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, jusqu'à ${hhmm(x.until)}` };
+      case "arriving": return { l2: f.type || "Type ?", l3: "ARR", tip: `Poste ${id} : arrivée en cours, ${who}` };
+      case "departing": return { l2: f.type || "Type ?", l3: C.departMode(id, f.type, MUA) === "push" ? "PUSH" : "DÉP", tip: `Poste ${id} : départ en cours, ${who}` };
+      case "neutralized": return { l2: "par " + x.by.parking, l3: tileTime(x.until), tip: `Poste ${id} neutralisé par le ${x.by.v.type || "?"} ${x.by.v.immat || ""} au poste ${x.by.parking}, jusqu'à ${hhmm(x.until)}` };
+      case "unavailable": return { l2: x.unav.reason, l3: tileTime(x.until), tip: `Poste ${id} indisponible (${x.unav.reason}${x.unav.note ? " — " + x.unav.note : ""}) jusqu'à ${hhmm(x.until)}` };
+      default: return { l2: "libre", l3: nx ? C.fmtTime(nx.start) : "", soon: nx && nx.start - st.t <= 30, tip: `Poste ${id} libre, ${nextTxt}` };
+    }
+  }
+  // Bac des vols à placer (vue Zones) : les plus proches de l'heure affichée, à glisser sur une case
+  function trayHtml() {
+    const list = st.unplaced.filter((it) => it.end > st.t - 30 && it.start < st.t + 360)
+      .sort((a, b) => Math.abs(a.start - st.t) - Math.abs(b.start - st.t)).slice(0, 40).sort((a, b) => a.start - b.start);
+    if (!st.unplaced.length) return "";
+    return `<div class="tray"><span class="tray-lbl" title="Glisser un vol sur une case pour lui donner ce poste">À placer <b>${st.unplaced.length}</b></span><div class="tray-list">` +
+      (list.length ? list.map((it) => `<button class="dchip" draggable="true" data-drag="${esc(it.v.id)}" data-flight="${esc(it.v.id)}" title="Glisser sur un poste, ou clic pour ouvrir"><b>${fmtDayMin(it.v.r.arr ? it.start : it.end)}</b>${esc(it.v.r.arr ? it.v.vol : it.v.volDep)}<small>${esc(it.v.type || it.v.model || "?")}${it.v.porte ? " · porte " + esc(it.v.porte) : ""}</small></button>`).join("")
+        : '<span class="tray-none">Aucun vol à placer dans les 6 h autour de l\'heure affichée.</span>') + "</div></div>";
+  }
+  function renderBoard(states) {
+    if (st.drag) return; // pas de nouveau rendu pendant un glisser-déposer (la case survolée disparaîtrait)
+    const sel = st.sel && st.sel.kind === "stand" ? st.sel.id : "";
+    const zs = C.zoneSummary(ZONES, states);
+    let html = "";
+    for (const z of zs) {
+      // largeur visée : 3 rangées de cases pour les grosses zones, 2 pour les moyennes, 1 pour les petites
+      const cols = z.total > 20 ? Math.ceil(z.total / 3) : z.total > 8 ? Math.ceil(z.total / 2) : z.total;
+      html += `<section class="bz${z.free ? "" : " full"}" style="flex:${cols} 1 ${cols * 64 + 18}px"><header><h3>${esc(z.name)}</h3><span class="bz-n"><b>${z.free}</b>libre${z.free > 1 ? "s" : ""} / ${z.total}</span></header>${zoneBar(z, states)}<div class="tiles">`;
+      for (const id of z.ids) {
+        const x = states.get(id), ti = tileInfo(id, x);
+        const guess = x.it && x.it.v.standFrom === "porte";
+        const drag = x.it && x.state === "occupied" ? ` draggable="true" data-drag="${esc(x.it.v.id)}"` : "";
+        html += `<button class="tile s-${x.state}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
+      }
+      html += "</div></section>";
+    }
+    html = trayHtml() + `<div class="bgrid" id="bgrid">${html}</div>`;
+    if (html !== st.boardKey) { st.boardKey = html; $("board").innerHTML = html; }
+    const fk = cw + "x" + ch + "|" + zs.map((z) => z.total).join(",") + "|" + Boolean(st.unplaced.length);
+    if (fk !== st.boardFit) { st.boardFit = fk; fitBoard(); } else if ($("bgrid").style.zoom === "") fitBoard();
+  }
+  // Agrandit le tableau pour remplir l'écran (plein écran, grand moniteur) sans faire apparaître de défilement
+  function fitBoard() {
+    const b = $("board"), g = $("bgrid"); if (!b || !g) return;
+    if (window.innerWidth <= 760) { g.style.zoom = "1"; return; } // iPhone : cases à taille de doigt, défilement vertical
+    const tray = b.querySelector(".tray");
+    const avail = b.clientHeight - 24 - 46 - (tray ? tray.offsetHeight + 10 : 0); // 46 : légende en bas
+    let lo = 0.7, hi = 2.6;
+    for (let i = 0; i < 9; i++) {
+      const mid = (lo + hi) / 2; g.style.zoom = String(mid);
+      if (g.getBoundingClientRect().height <= avail) lo = mid; else hi = mid;
+    }
+    g.style.zoom = String(Math.floor(lo * 100) / 100);
+  }
+  function setMode(mode) {
+    st.mode = mode;
+    for (const b of $("views").children) b.classList.toggle("active", b.dataset.view === mode);
+    $("board").classList.toggle("hidden", mode !== "board");
+    mapEl.classList.toggle("board-mode", mode === "board");
+    document.body.classList.toggle("board-mode", mode === "board");
+    resize();
+    st.boardKey = ""; st.boardFit = ""; st.zonesKey = ""; st.dirty = true;
+    if (mode === "plan" && st.autoFit) fit();
+  }
+  function zoomToZone(name) {
+    const g = ZONES.find((z) => z.name === name);
+    const pts = g ? g.parkings.filter((id) => STANDS[id]).map((id) => STANDS[id]) : [];
+    if (!pts.length) return setMode("board"); // zone absente de la carte AIP (ouest, hangars)
+    const pad = 70, xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+    const top = 70; // place du bandeau des zones
+    const s = Math.max(0.35, Math.min(6, Math.min((cw - 48) / (x1 - x0), (ch - top - 48) / (y1 - y0))));
+    st.view = { s, ox: (cw - (x1 - x0) * s) / 2 - x0 * s, oy: top + (ch - top - (y1 - y0) * s) / 2 - y0 * s };
+    st.autoFit = false; st.dirty = true;
+  }
+
+  function drawTags(drawn) {
+    const placed = drawn.map((d) => ({ x: d.x - d.r * 0.7, y: d.y - d.r * 0.7, w: d.r * 1.4, h: d.r * 1.4 }));
+    const hit = (r) => placed.some((q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y);
+    const prio = (d) => ((st.sel && st.sel.id === d.it.v.id) || (st.hover && st.hover.id === d.it.v.id)) ? 0 : (d.ph.phase === "parked" && !d.justBlocked ? 2 : 1);
+    ctx.save(); ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    for (const d of drawn.slice().sort((a, b) => prio(a) - prio(b))) {
+      const f = d.it.v, forced = prio(d) === 0;
+      const head = d.ph.phase === "arriving" ? "ARR" : d.ph.phase === "departing" ? (d.mode === "push" ? "PUSH" : "DEP") : (d.justBlocked ? "BLOC" : "");
+      const l1 = [String(f.type || "").trim() || "Type ?", String(f.immat || "").trim()].filter(Boolean).join("  ");
+      const o = String(f.origin || "").trim(), de = String(f.dest || "").trim();
+      const l2 = (o || de) ? `${o || "?"} → ${de || "?"}` : "";
+      ctx.font = "600 11px Inter, system-ui, sans-serif";
+      const wh = head ? ctx.measureText(head).width + 10 : 0;
+      const w1 = ctx.measureText(l1).width + wh;
+      ctx.font = "500 10px Inter, system-ui, sans-serif";
+      const w = Math.ceil(Math.max(w1, l2 ? ctx.measureText(l2).width : 0)) + 14, h = l2 ? 31 : 18, g = d.r + 5;
+      const cands = [[d.x - w / 2, d.y + g], [d.x - w / 2, d.y - g - h], [d.x + g, d.y - h / 2], [d.x - g - w, d.y - h / 2],
+        [d.x + g * 0.7, d.y + g * 0.7], [d.x - g * 0.7 - w, d.y + g * 0.7], [d.x + g * 0.7, d.y - g * 0.7 - h], [d.x - g * 0.7 - w, d.y - g * 0.7 - h]];
+      let box = null;
+      for (const c of cands) { const r = { x: c[0], y: c[1], w, h }; if (!hit(r)) { box = r; break; } }
+      if (!box) { if (!forced) continue; box = { x: cands[0][0], y: cands[0][1], w, h }; }
+      placed.push(box);
+      ctx.globalAlpha = Math.max(0.3, d.alpha);
+      ctx.strokeStyle = d.color; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(box.x + w / 2, box.y + h / 2); ctx.stroke();
+      ctx.fillStyle = "rgba(10,15,26,0.92)"; roundRect(box.x, box.y, w, h, 6); ctx.fill();
+      ctx.strokeStyle = d.color; ctx.globalAlpha *= 0.8; ctx.stroke(); ctx.globalAlpha = Math.max(0.3, d.alpha);
+      let tx = box.x + 7;
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      if (head) { ctx.fillStyle = d.color; ctx.fillText(head, tx, box.y + (l2 ? 10 : 9.5)); tx += wh; }
+      ctx.fillStyle = "#f8fafc"; ctx.font = "600 11px Inter, system-ui, sans-serif";
+      ctx.fillText(l1, tx, box.y + (l2 ? 10 : 9.5));
+      if (l2) { ctx.fillStyle = "#94a3b8"; ctx.font = "500 10px Inter, system-ui, sans-serif"; ctx.fillText(l2, box.x + 7, box.y + 22.5); }
+    }
+    ctx.restore();
+  }
+
+  // Bande de charge sous le curseur : nombre d'avions au poste par tranche de 10 min.
+  function drawLoad() {
+    const cv = $("load"), r = $("track").getBoundingClientRect();
+    if (!r.width) return;
+    const d = window.devicePixelRatio || 1, w = Math.floor(r.width), h = 22;
+    cv.width = w * d; cv.height = h * d; cv.style.width = w + "px"; cv.style.height = h + "px";
+    const c = cv.getContext("2d"); c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, w, h);
+    const bins = new Array(144).fill(0);
+    for (const it of st.items) for (let b = Math.max(0, Math.floor(it.start / 10)); b < Math.min(144, Math.ceil(it.end / 10)); b++) bins[b]++;
+    const max = Math.max(1, ...bins), bw = w / 144;
+    for (let i = 0; i < 144; i++) {
+      if (!bins[i]) continue;
+      const bh = Math.max(1.5, (bins[i] / max) * (h - 2));
+      c.fillStyle = `rgba(56,189,248,${0.22 + 0.5 * bins[i] / max})`;
+      c.fillRect(i * bw, h - bh, Math.max(1, bw - 0.6), bh);
+    }
+  }
+
+  // ── Saisies : postes, blocs, liens de rotation, indisponibilités ──
+  const fEntry = (key) => st.entries.flights[key] || {};
+  function setField(key, field, val) {
+    if (!key) return;
+    const e = st.entries.flights[key] || (st.entries.flights[key] = {});
+    if (val === null || val === undefined || val === "") delete e[field]; else e[field] = val;
+    if (!Object.keys(e).length) delete st.entries.flights[key];
+  }
+  const rotKeys = (r) => [r.arr && r.arr.key, r.dep && r.dep.key].filter(Boolean);
+  const setRot = (r, field, val) => { for (const k of rotKeys(r)) setField(k, field, val); };
+  const rotById = (id) => st.rots.find((r) => r.id === id) || null;
+  const roundMin = (ms) => Math.round(ms / MIN) * MIN;
+  // Les saisies de plus de 3 jours sont oubliées (clé = sens|vol|heure locale du programme)
+  function pruned(E) {
+    const lim = Date.now() - 3 * C.DAY_MS, old = (k) => { const ms = C.parisToMs(String(k).split("|")[2] || ""); return ms != null && ms < lim; };
+    const out = { version: 1, flights: {}, links: {}, unlinks: {}, unavs: [], gates: E.gates || {} };
+    for (const [k, v] of Object.entries(E.flights || {})) if (!old(k)) out.flights[k] = v;
+    for (const [k, v] of Object.entries(E.links || {})) if (!old(k)) out.links[k] = v;
+    for (const [k, v] of Object.entries(E.unlinks || {})) if (!old(k)) out.unlinks[k] = v;
+    out.unavs = (E.unavs || []).filter((u) => !Number.isFinite(u.to) || u.to > lim);
+    return out;
+  }
+  function sanitize(E) {
+    const o = E && typeof E === "object" ? E : {};
+    return { version: 1, flights: o.flights || {}, links: o.links || {}, unlinks: o.unlinks || {}, unavs: Array.isArray(o.unavs) ? o.unavs : [],
+      gates: o.gates && typeof o.gates === "object" ? o.gates : Object.assign({}, DEFAULT_GATES) };
+  }
+  let saveTimer = null;
+  function commit() {
+    rebuild(); refreshPanel();
+    if (st.fm) renderFlightModal();
+    if (st.demo || !window.planAPI) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => window.planAPI.saveEntries(pruned(st.entries)).then((ok) => { if (!ok) toast("Saisie non enregistrée sur le disque"); }), 250);
+  }
+  function link(aKey, dKey) {
+    const E = st.entries;
+    for (const [a, d] of Object.entries(E.links)) if (a === aKey || d === dKey) delete E.links[a];
+    delete E.unlinks[aKey + ">" + dKey];
+    E.links[aKey] = dKey;
+    for (const f of ["stand", "type", "reg"]) { // le poste et l'avion saisis d'un côté valent pour la rotation
+      const va = fEntry(aKey)[f], vd = fEntry(dKey)[f];
+      if (va && !vd) setField(dKey, f, va); else if (vd && !va) setField(aKey, f, vd);
+    }
+  }
+  function unlink(r) {
+    const E = st.entries;
+    if (E.links[r.arr.key] === r.dep.key) delete E.links[r.arr.key];
+    else E.unlinks[r.arr.key + ">" + r.dep.key] = 1;
+    setField(r.dep.key, "stand", null); // le départ repart « à placer »
+  }
+  function addUnav(stand, reason, toText) {
+    const from = roundMin(nowMs());
+    const to = String(toText || "").trim() ? C.zToMs(toText, from + 6 * 3600e3) : null;
+    if (String(toText || "").trim() && (to == null || to <= from)) return toast("Heure de fin invalide (HH:MM Z, après maintenant)");
+    st.entries.unavs.push({ id: "u" + Date.now().toString(36), parking: stand, from, to, reason: String(reason || "").trim() || "Indisponible" });
+    commit();
+  }
+  function endUnav(uid) {
+    const u = st.entries.unavs.find((x) => x.id === uid); if (!u) return;
+    const now = roundMin(nowMs());
+    if (u.from >= now) st.entries.unavs = st.entries.unavs.filter((x) => x !== u); else u.to = now;
+    commit();
+  }
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("toast"); el.textContent = msg; el.classList.remove("hidden");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+  }
+
+  // ── Panneaux latéraux ──
+  let _offKey = "";
+  function renderOffMap(list) {
+    const key = list.map((it) => it.parking + ":" + it.v.id).join("|");
+    if (key === _offKey) return;
+    _offKey = key;
+    const el = $("offmap");
+    el.classList.toggle("hidden", !list.length);
+    el.innerHTML = list.length ? '<span class="offmap-title">Postes hors carte</span>' + list.map((it) =>
+      `<button class="chip" data-flight="${esc(it.v.id)}"><b>${esc(it.parking)}</b>${esc(it.v.type || "?")} · ${esc(it.v.immat || "")}</button>`).join("") : "";
+  }
+
+  function flightMatches(f, q) {
+    return [f.immat, f.vol, f.volDep, f.type, f.origin, f.dest, f.cie, f.stand].some((x) => String(x || "").toUpperCase().replace(/\s+/g, "").includes(q.replace(/\s+/g, "")));
+  }
+  const fmtDayMin = (m) => (m < 0 ? "veille" : m >= C.MINUTES_IN_DAY ? "lendemain" : C.fmtTime(m));
+  function renderTabs() {
+    const n = st.unplaced.length;
+    $("todoN").textContent = n ? String(n) : "";
+  }
+  function renderList() {
+    const q = st.query.trim().toUpperCase();
+    const el = $("list");
+    const bucket = Math.floor(st.t);
+    const key = [st.tab, q, st.day, st.items.length, st.unplaced.length, st.lastRebuild, st.tab === "stands" ? activeAt(st.t).map((a) => a.it.parking + a.ph.phase).join(",") : bucket, st.sel ? st.sel.kind + st.sel.id : ""].join("|");
+    if (key === st.listKey || st.drag) return;
+    st.listKey = key;
+    const selId = st.sel && st.sel.kind === "flight" ? st.sel.id : null;
+    if (st.tab === "moves" || st.tab === "todo") {
+      const todo = st.tab === "todo";
+      let mv = C.movements(todo ? st.unplaced : st.items.concat(st.unplaced));
+      if (q) mv = mv.filter((m) => m.it.parking.includes(q) || flightMatches(m.it.v, q));
+      if (!mv.length) {
+        el.innerHTML = `<div class="list-empty">${q ? "Aucun mouvement ne correspond." : todo ? "Tous les vols du jour ont un poste." : st.flights.length ? "Aucun mouvement ce jour." : "Aucun vol chargé."}</div>`;
+        return;
+      }
+      let nextIdx = mv.findIndex((m) => m.t >= st.t);
+      if (nextIdx < 0) nextIdx = mv.length;
+      el.innerHTML = (todo ? '<div class="list-tip">Vols sans poste : clic pour choisir un poste libre et compatible.</div>' : "") + mv.map((m, i) => {
+        const f = m.it.v, past = m.t < st.t, soon = !past && m.t - st.t <= 15;
+        const leg = m.kind === "arr" ? f.r.arr : f.r.dep;
+        const route = m.kind === "arr" ? `de ${esc(f.origin || "?")}` : `vers ${esc(f.dest || "?")}`;
+        const blk = fEntry(leg && leg.key).block ? '<i class="blk-ok" title="Bloc saisi">●</i>' : "";
+        return (i === nextIdx ? '<div class="now-line"><span>maintenant</span></div>' : "") +
+          `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" draggable="true" data-drag="${esc(f.id)}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
+          `<span class="row-time">${C.fmtTime(m.t)}${blk}</span><span class="row-kind">${m.kind === "arr" ? "ARR" : "DEP"}</span>` +
+          `<span class="row-main"><b>${esc(leg ? leg.n : "—")}</b><small>${esc(f.type || f.model || "type ?")} · ${esc(f.immat || "—")} · ${route}</small></span>` +
+          (f.stand ? `<span class="row-stand${f.standFrom ? " guess" : ""}"${f.standFrom ? ` title="D'après la porte ${esc(f.porte)} (à confirmer)"` : ""}>${esc(f.stand)}</span>` : '<span class="row-stand todo">à placer</span>') + "</button>";
+      }).join("") + (nextIdx === mv.length ? '<div class="now-line"><span>maintenant</span></div>' : "");
+      if (st.live || st.playing || st.lastList !== bucket) {
+        const nl = el.querySelector(".now-line");
+        if (nl && !el.matches(":hover")) el.scrollTop = Math.max(0, nl.offsetTop - el.clientHeight * 0.35);
+      }
+      st.lastList = bucket;
+      return;
+    }
+    const occ = new Map();
+    for (const a of activeAt(st.t)) occ.set(a.it.parking, a);
+    const ids = ALL_STANDS.filter((id) => !q || id.includes(q) || (occ.has(id) && flightMatches(occ.get(id).it.v, q)));
+    if (!ids.length) { el.innerHTML = '<div class="list-empty">Aucun poste ne correspond.</div>'; return; }
+    let html = "", last = null;
+    const byGroup = ids.slice().sort((a, b) => (GROUP_OF[a] || "zz").localeCompare(GROUP_OF[b] || "zz") || standSort(a, b));
+    for (const id of byGroup) {
+      const g = GROUP_OF[id] || "Autres";
+      if (g !== last) { html += `<div class="group">${esc(g)}</div>`; last = g; }
+      const a = occ.get(id), sel = st.panel === id;
+      const cls = a ? (a.ph.phase === "parked" ? "prk" : a.ph.phase === "arriving" ? "arr" : "dep") : "free";
+      html += `<button class="row stand ${cls}${sel ? " sel" : ""}" data-stand="${esc(id)}"><span class="row-stand">${esc(id)}</span>` +
+        `<span class="row-main">${a ? `<b>${esc(a.it.v.type || "?")} · ${esc(a.it.v.immat || "—")}</b><small>${esc(a.it.v.origin || "?")} → ${esc(a.it.v.dest || "?")} · ${a.it.sp.openEnd ? "départ non connu" : "jusqu'à " + hhmm(a.it.end)}</small>` : "<small>Libre</small>"}</span></button>`;
+    }
+    el.innerHTML = html;
+  }
+
+  const btn = (label, act, data, cls) => `<button class="btn${cls ? " " + cls : ""}" data-act="${act}"${Object.entries(data || {}).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("")}>${esc(label)}</button>`;
+  function standStateHtml(id, x) {
+    if (x && x.state === "neutralized") return `<button class="state neu" data-flight="${esc(x.by.v.id)}">Neutralisé jusqu'à ${hhmm(x.until)} Z — ${esc(x.by.v.type || "?")} ${esc(x.by.v.immat || "")} au poste ${esc(x.by.parking)}</button>`;
+    if (x && x.state === "unavailable") return `<div class="state una">Indisponible ${x.unav.open ? "jusqu'à nouvel ordre" : "jusqu'à " + hhmm(x.until) + " Z"} — ${esc(x.unav.reason)}</div>`;
+    const nx = x && x.next;
+    return `<div class="state free">Libre à ${C.fmtTime(st.t)} Z${nx ? ` · jusqu'à ${C.fmtTime(nx.start)} (${esc(nx.v.vol || nx.v.volDep)} ${esc(nx.v.type || "")})` : ""}</div>`;
+  }
+  const conflictCtx = (exceptId) => ({ items: st.items, unavSlots: st.unavSlots, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS, exceptId });
+  // Actions rapides du poste : blocs, placer un vol, indisponibilité
+  function standActionsHtml(id, x) {
+    let h = '<div class="acts">';
+    if (x && x.it) {
+      const r = x.it.v.r;
+      if (r.arr && !fEntry(r.arr.key).block) h += btn(`Bloc arrivée ${r.arr.n} maintenant`, "blk-now", { key: r.arr.key }, x.state === "arriving" ? "prim" : "");
+      if (r.dep && !fEntry(r.dep.key).block) h += btn(`Bloc départ ${r.dep.n} maintenant`, "blk-now", { key: r.dep.key }, x.state !== "arriving" ? "prim" : "");
+      if (!r.dep && r.arr && !fEntry(r.arr.key).out) h += btn("Poste libéré maintenant", "out-now", { key: r.arr.key }, "prim");
+      h += btn("Ouvrir le vol", "open", { id: r.id });
+    } else if (x && x.next && x.next.v.r.arr && !fEntry(x.next.v.r.arr.key).block && x.next.start - st.t < 90) {
+      h += btn(`Bloc arrivée ${x.next.v.r.arr.n} maintenant`, "blk-now", { key: x.next.v.r.arr.key }, "prim");
+    }
+    if (x && x.state === "free") {
+      const ctx = conflictCtx();
+      const cands = st.unplaced.filter((it) => it.end > st.t && it.start < st.t + 240 && C.compatibleStands(it.v.type, OPS, [id]).length && !C.standConflict(id, it.v.type, it.start, it.end, ctx))
+        .sort((a, b) => Math.abs(a.start - st.t) - Math.abs(b.start - st.t)).slice(0, 6);
+      if (cands.length) h += '<p class="acts-lbl">Placer ici</p>' + cands.map((it) =>
+        `<button class="btn place" data-act="place" data-id="${esc(it.v.id)}" data-stand="${esc(id)}"><b>${fmtDayMin(it.start)}</b> ${esc(it.v.vol || it.v.volDep)} <small>${esc(it.v.type || it.v.model || "type ?")}</small></button>`).join("");
+    }
+    if (x && x.state === "unavailable") h += btn("Lever l'indisponibilité", "unav-end", { uid: x.unav.id });
+    else h += `<p class="acts-lbl">Rendre indisponible</p><div class="unav-form"><input id="unavReason" class="tin" placeholder="Motif : travaux, balisage…" maxlength="60"><input id="unavTo" class="tin t" placeholder="fin Z" maxlength="5" title="Heure de fin (Z). Vide : jusqu'à nouvel ordre"><button class="btn" data-act="unav-add" data-stand="${esc(id)}">OK</button></div>`;
+    return h + "</div>";
+  }
+  const chips = (list) => '<div class="chips">' + list.map((t) => `<span>${esc(t)}</span>`).join("") + "</div>";
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${esc(v || "—")}</b></div>`;
+  function standPanel(id) {
+    const m = C.getMua(id, MUA), dims = OPS.PARKING_MAX_DIMENSIONS[id] || OPS.PARKING_MAX_DIMENSIONS[C.muaKey(id)];
+    const x = statesAt(st.t).get(id);
+    const occ = activeAt(st.t).filter((a) => a.it.parking === id);
+    const today = st.items.filter((it) => it.parking === id).sort((a, b) => a.start - b.start);
+    const rules = C.typesAllowedOnStand(id, OPS.RULES_BY_TYPE);
+    const modeLbl = { push: "Repoussage", auto: "Autonome", mixte: "Mixte (selon le type)" };
+    let h = `<header><div><h2>Poste ${esc(id)}</h2><p>${esc((m && m.zone) || GROUP_OF[id] || "")}</p></div><button class="x" data-close>✕</button></header><div class="panel-body">`;
+    h += occ.length ? occ.map((a) => `<button class="state busy" data-flight="${esc(a.it.v.id)}">${a.ph.phase === "arriving" ? "Arrivée en cours" : a.ph.phase === "departing" ? "Départ en cours" : "Occupé"} · ${esc(a.it.v.vol || a.it.v.volDep)} · ${esc(a.it.v.type || "?")} ${esc(a.it.v.immat || "")}</button>`).join("")
+      : standStateHtml(id, x);
+    h += standActionsHtml(id, x);
+    if (st.mode === "board" && STANDS[id]) h += `<button class="toplan" data-act="toplan" data-id="${esc(id)}">Voir sur le plan</button>`;
+    if (!STANDS[id]) h += '<p class="note">Poste non représenté sur la carte AD 2 LFML.</p>';
+    if (today.length) {
+      h += `<h3>Programme du ${esc(dayLabel(st.day).toLowerCase())}</h3>` + today.map((it) =>
+        `<button class="slot" data-flight="${esc(it.v.id)}"><span>${fmtDayMin(it.start)} → ${it.sp.openEnd ? "?" : fmtDayMin(it.end)}</span><b>${esc(it.v.vol || it.v.volDep)}</b><small>${esc(it.v.type || "")}</small></button>`).join("");
+    }
+    if (dims) h += kv("Gabarit max", `envergure ${dims.ws} m${dims.lg ? " · longueur " + dims.lg + " m" : ""}`);
+    if (m) {
+      h += kv("Départ", modeLbl[m.mode] || "");
+      if (m.depart) h += `<p class="note">${esc(m.depart)}</p>`;
+      h += `<h3>Types avion possibles <small>fiche MUA du ${esc(m.date)}</small></h3>`;
+      if (m.groups.length) for (const g of m.groups) h += `<p class="group-lbl">${esc(g[0])}</p>` + chips(g[1]);
+      else h += '<p class="note">Aucun type nommé sur la fiche.</p>';
+      if (m.neutr && m.neutr !== "aucun") h += kv("Neutralise", m.neutr);
+      if (m.rem) h += `<p class="note"><b>Remarque :</b> ${esc(m.rem)}</p>`;
+      if (m.non) h += `<details><summary>Types non étudiés</summary><p class="note">${esc(m.non)}</p></details>`;
+    } else h += '<p class="note">Pas de fiche MUA disponible pour ce poste.</p>';
+    if (rules.length) h += "<h3>Types autorisés <small>règles par type</small></h3>" + chips(rules);
+    return h + '<p class="foot">Synthèse de travail : en cas de doute, la fiche MUA fait foi.</p></div>';
+  }
+  function select(sel, opts) {
+    if (sel && sel.kind === "flight") {
+      st.sel = sel; st.listKey = ""; st.dirty = true;
+      openFlightModal(sel.id);
+      if (opts && opts.focus && st.mode === "plan") { const it = st.items.find((i) => i.v.id === sel.id); if (it) focusStand(it.parking); }
+      return;
+    }
+    st.sel = sel; st.listKey = ""; st.dirty = true;
+    const panel = $("panel");
+    st.panel = sel ? sel.id : null;
+    if (!sel) { panel.classList.add("hidden"); panel.innerHTML = ""; return; }
+    if (document.activeElement && panel.contains(document.activeElement)) return; // saisie en cours dans le panneau
+    panel.innerHTML = standPanel(sel.id);
+    panel.classList.remove("hidden");
+    if (opts && opts.focus) focusStand(sel.id);
+  }
+  const refreshPanel = () => {
+    if (!st.panel) return;
+    const panel = $("panel");
+    if (document.activeElement && panel.contains(document.activeElement)) return;
+    panel.innerHTML = standPanel(st.panel);
+  };
+
+  // ── Modale vol (rotation) : blocs, poste, avion, lien arrivée ↔ départ ──
+  function statusZ(f) {
+    const ms = f.act != null ? f.act : f.est;
+    return ms != null ? f.st.replace(/\b\d{1,2}:\d{2}\b/, C.zTime(ms) + " Z") : f.st;
+  }
+  const relDay = (ms) => { const d = Math.round((C.dayStart(ms) - st.dayMs) / C.DAY_MS); return d === 0 ? "" : d === 1 ? " (lendemain)" : d === -1 ? " (veille)" : ` (${d > 0 ? "+" : ""}${d} j)`; };
+  function candidatesHtml(r, dir) {
+    const base = dir === "D" ? r.arr : r.dep, reg = (base && base.reg) || "";
+    const list = st.rots.filter((x) => dir === "D"
+      ? !x.arr && x.dep && x.dep.sched > base.sched + 15 * MIN && x.dep.sched < base.sched + 30 * 3600e3
+      : !x.dep && x.arr && x.arr.sched < base.sched - 15 * MIN && x.arr.sched > base.sched - 30 * 3600e3)
+      .map((x) => { const f = dir === "D" ? x.dep : x.arr; return { x, f, score: (reg && f.reg === reg ? 0 : f.al === base.al ? 1 : 2) * 1e13 + Math.abs(f.sched - base.sched) }; })
+      .sort((a, b) => a.score - b.score).slice(0, 6);
+    if (!list.length) return "";
+    return `<p class="acts-lbl">${dir === "D" ? "Associer un départ" : "Associer une arrivée"}</p><div class="cands">` + list.map(({ f }) =>
+      `<button class="btn cand" data-act="link" data-a="${esc(dir === "D" ? base.key : f.key)}" data-d="${esc(dir === "D" ? f.key : base.key)}"><b>${esc(f.n)}</b> ${C.zTime(f.sched)} Z${relDay(f.sched)} <small>${dir === "D" ? "vers" : "de"} ${esc(f.code || f.ville)}${f.reg ? " · " + esc(f.reg) : ""}</small></button>`).join("") + "</div>";
+  }
+  function legHtml(r, dir, sp) {
+    const f = dir === "A" ? r.arr : r.dep, lbl = dir === "A" ? "Arrivée" : "Départ";
+    if (!f) {
+      let h = `<section class="leg none"><h3>${lbl}</h3><p class="note">${dir === "A" ? "Pas d'arrivée associée : avion déjà là (nuit) ou arrivée hors liste." : "Pas de départ associé."}</p>`;
+      if (dir === "D" && r.arr) {
+        const out = fEntry(r.arr.key).out;
+        h += `<label class="blk-lbl">Poste libéré à</label><div class="blk"><input class="tin" data-out="${esc(r.arr.key)}" value="${out ? C.zTime(out) : ""}" placeholder="--:--" maxlength="5"><span>Z</span>${btn("Maintenant", "out-now", { key: r.arr.key }, "prim")}${out ? btn("Effacer", "out-clear", { key: r.arr.key }) : ""}</div>`;
+      }
+      return h + candidatesHtml(r, dir) + "</section>";
+    }
+    const e = fEntry(f.key), b = dir === "A" ? sp && sp.inB : sp && sp.offB;
+    const info = [f.term, f.porte ? "porte " + f.porte : ""].filter(Boolean).join(" · ");
+    const why = !b ? (f.cancelled ? "Vol annulé" : "") : b.kind === "saisi" ? "Saisi à la main" :
+      `Retenu ${C.zTime(b.ms)} Z${relDay(b.ms)} — ${b.kind === "prévu" ? "horaire du programme" : f.act != null ? (dir === "A" ? `atterri + ${C.TAXI_IN} min de roulage` : `décollé − ${C.TAXI_OUT} min de roulage`) : "estimation du site"}`;
+    return `<section class="leg ${dir === "A" ? "arr" : "dep"}${f.cancelled ? " cancelled" : ""}"><h3>${lbl} <span>${esc(f.n)}</span> <small>${dir === "A" ? "de" : "vers"} ${esc(f.ville || f.code)}</small></h3>` +
+      `<div class="kv"><span>Programme</span><b>${C.zTime(f.sched)} Z${relDay(f.sched)}</b></div>` +
+      (f.st ? `<div class="kv"><span>Site aéroport</span><b>${esc(statusZ(f))}</b></div>` : "") + (info ? kv("Aérogare", info) : "") +
+      `<label class="blk-lbl">Bloc ${dir === "A" ? "arrivée (on-block)" : "départ (off-block)"}</label>` +
+      `<div class="blk"><input class="tin" data-blk="${esc(f.key)}" value="${e.block ? C.zTime(e.block) : ""}" placeholder="${b ? C.zTime(b.ms) : "--:--"}" maxlength="5"><span>Z</span>` +
+      btn("Maintenant", "blk-now", { key: f.key }, "prim") + (e.block ? btn("Effacer", "blk-clear", { key: f.key }) : "") + "</div>" +
+      `<p class="hint">${esc(why)}</p></section>`;
+  }
+  function preferredZones(v) {
+    const first = v.cargo ? "Fret" : v.ga ? "Aviation Générale" : v.term === "T2" ? "Terminal 2" : v.term === "T1" ? "Terminal 1" : "";
+    return ZONES.slice().sort((a, b) => (b.name === first) - (a.name === first));
+  }
+  function standPickerHtml(r, v, sp) {
+    const start = sp ? (sp.startMs - st.dayMs) / MIN : 0, end = sp ? (sp.endMs - st.dayMs) / MIN : 0;
+    const comp = new Set(C.compatibleStands(v.type, OPS, ZONE_IDS)), ctx = conflictCtx(r.id);
+    let h = `<section class="fm-stand"><h3>Poste</h3><div class="stand-row"><input class="tin stand-in" id="fmStand" list="standList" value="${esc(v.stand)}" placeholder="ex. 25B" maxlength="5">` +
+      btn("Placer", "stand-set", {}, "prim") + (v.stand ? btn("Retirer le poste", "stand-clear") : "") + "</div>";
+    if (v.standFrom === "porte") h += `<p class="guess-info">Poste déduit de la porte ${esc(v.porte)} (table « Portes → postes »). ${btn("Confirmer " + v.stand, "stand-confirm", {}, "prim")}</p>`;
+    else if (v.porte && !v.stand) h += `<p class="hint">Porte ${esc(v.porte)} : pas de poste associé dans la table « Portes → postes » (porte bus, ou à compléter).</p>`;
+    if (v.stand) {
+      const c = sp ? C.standConflict(v.stand, v.type, start, end, ctx) : "";
+      if (c) h += `<p class="warn">⚠ Poste ${esc(v.stand)} ${esc(c)}</p>`;
+      if (ZONE_IDS.includes(v.stand) && !comp.has(v.stand)) h += `<p class="warn">⚠ ${esc(v.type || "Type inconnu")} non prévu sur le ${esc(v.stand)} (règles par type / gabarit)</p>`;
+    }
+    if (sp) {
+      const groups = [];
+      for (const z of preferredZones(v)) {
+        const ok = z.parkings.filter((id) => comp.has(id) && id !== v.stand && !C.standConflict(id, v.type, start, end, ctx));
+        if (ok.length) groups.push([z, ok]);
+      }
+      h += `<p class="hint">Libres et compatibles de ${fmtDayMin(start)} à ${sp.openEnd ? "?" : fmtDayMin(end)} Z${v.type ? "" : " (type inconnu : gabarit non vérifié)"} :</p>`;
+      h += groups.length ? groups.slice(0, 5).map(([z, ok]) => `<div class="sugg"><span>${esc(z.shortName)}</span>${ok.slice(0, 16).map((id) => `<button class="chip-btn" data-act="stand-pick" data-stand="${esc(id)}">${esc(id)}</button>`).join("")}</div>`).join("")
+        : '<p class="warn">Aucun poste libre et compatible sur ce créneau.</p>';
+    }
+    return h + "</section>";
+  }
+  function renderFlightModal() {
+    const m = $("flightModal"), r = rotById(st.fm);
+    if (!r) { closeFlightModal(); return; }
+    const E = st.entries, sp = C.rotationSpan(r, E, nowMs());
+    const shown = st.items.find((i) => i.v.id === r.id), v = shown ? shown.v : C.rotationView(r, E, OPS.AIRCRAFT_DIMENSIONS);
+    const how = r.arr && r.dep ? `Rotation reconstituée ${r.how === "manuel" ? "à la main" : "par " + r.how}` : "";
+    const dims = C.typeDims(v.type, OPS.AIRCRAFT_DIMENSIONS);
+    const scroll = m.querySelector(".fm-body") ? m.querySelector(".fm-body").scrollTop : 0;
+    m.innerHTML = `<div class="sheet fm"><header><div><h2>${esc([v.vol, v.volDep].filter(Boolean).join(" → "))}</h2><p>${esc([v.cie, v.type || v.model || "type ?", v.immat].filter(Boolean).join(" · "))}${v.stand ? ` · poste <b>${esc(v.stand)}</b>${v.standFrom ? " (porte " + esc(v.porte) + ", à confirmer)" : ""}` : ' · <b class="todo">à placer</b>'}</p></div><button class="x" data-act="fm-close">✕</button></header><div class="fm-body">` +
+      `<div class="fm-legs">${legHtml(r, "A", sp)}${legHtml(r, "D", sp)}</div>` +
+      (how ? `<p class="link-info">${esc(how)} ${btn("Séparer arrivée et départ", "unlink", { id: r.id })}</p>` : "") +
+      standPickerHtml(r, v, sp) +
+      `<section class="fm-ac"><h3>Avion</h3><div class="ac-row"><label>Type<input class="tin" id="fmType" list="typeList" value="${esc(v.type)}" placeholder="ex. A320neo" maxlength="24"></label>` +
+      `<label>Immatriculation<input class="tin" id="fmReg" value="${esc(v.immat)}" placeholder="ex. FHBNA" maxlength="10"></label></div>` +
+      `<p class="hint">${v.model ? `Type lu : ${esc(v.model)} (AeroDataBox). ` : "Type non fourni par le site : à saisir pour les gabarits et neutralisations MUA. "}${dims.known ? `Envergure ${dims.ws} m · longueur ${dims.lg} m.` : "Dimensions inconnues."}</p></section>` +
+      "</div></div>";
+    m.querySelector(".fm-body").scrollTop = scroll;
+  }
+  function openFlightModal(id) { st.fm = id; renderFlightModal(); $("flightModal").classList.remove("hidden"); }
+  function closeFlightModal() { st.fm = null; $("flightModal").classList.add("hidden"); $("flightModal").innerHTML = ""; if (st.sel && st.sel.kind === "flight") { st.sel = null; st.listKey = ""; st.dirty = true; } }
+  const modalBusy = () => document.activeElement && $("flightModal").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+
+  // Actions de la modale et du panneau (data-act)
+  function setStandFor(r, raw) {
+    const id = String(raw || "").trim().toUpperCase();
+    if (!id) return;
+    if (!ALL_STANDS.includes(id)) return toast(`Poste ${id} inconnu`);
+    setRot(r, "stand", id); commit();
+  }
+  function onTimeInput(input) {
+    const key = input.dataset.blk || input.dataset.out, field = input.dataset.blk ? "block" : "out";
+    const f = st.flights.find((x) => x.key === key);
+    const val = input.value.trim();
+    if (!val) { setField(key, field, null); return commit(); }
+    const ms = C.zToMs(val, f ? f.sched : nowMs());
+    if (ms == null) { input.classList.add("bad"); return toast("Heure invalide : HH:MM ou HHMM, en Z"); }
+    setField(key, field, ms); commit();
+  }
+
+  // ── En-tête : jours, source ──
+  const dayLabel = (key) => {
+    const today = C.dayKey(Date.now()), d = new Date(C.dayStartOf(key));
+    const name = key === today ? "Aujourd'hui" : key === C.dayKey(Date.now() + C.DAY_MS) ? "Demain" : key === C.dayKey(Date.now() - C.DAY_MS) ? "Hier" : C.DAY_NAMES[d.getUTCDay()];
+    return name;
+  };
+  function renderDays() {
+    const keys = [C.dayKey(Date.now() - C.DAY_MS), C.dayKey(Date.now()), C.dayKey(Date.now() + C.DAY_MS)];
+    if (!keys.includes(st.day)) keys.push(st.day);
+    const today = C.dayKey(Date.now());
+    $("days").innerHTML = keys.map((k) => {
+      const d = new Date(C.dayStartOf(k));
+      return `<button data-day="${k}" class="${k === st.day ? "active" : ""}${k === today ? " today" : ""}" title="${C.DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1} (jour Z)">${dayLabel(k)}</button>`;
+    }).join("");
+  }
+  function ago(ms) {
+    const m = Math.round((Date.now() - ms) / 60000);
+    if (!Number.isFinite(m)) return "";
+    return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : m < 1440 ? `il y a ${Math.round(m / 60)} h` : `il y a ${Math.round(m / 1440)} j`;
+  }
+  function renderSource() {
+    const dot = $("sourceDot"), txt = $("sourceText"), f = st.feed;
+    const fresh = f && f.body && Date.now() - f.at < 10 * 60e3 && !f.stale;
+    dot.className = "dot " + (st.demo ? "demo" : fresh ? "ok" : f && f.body ? "warn" : f ? "err" : "off");
+    txt.textContent = st.demo ? "Démonstration" : f && f.body ? `Site aéroport · ${ago(f.at)}${fresh ? "" : " ⚠"}` : f && f.error ? "Vols indisponibles" : "Chargement des vols…";
+  }
+  function renderEmpty() {
+    const el = $("empty");
+    const show = !st.items.length && st.mode === "plan";
+    el.classList.toggle("hidden", !show);
+    if (!show) return;
+    const f = st.feed;
+    el.innerHTML = st.unplaced.length
+      ? `<h3>${st.unplaced.length} vols à placer</h3><p>Le site de l'aéroport ne donne pas les postes. Choisis un vol dans la liste « À placer » (ou clique sur un poste) pour lui attribuer un poste ; les blocs arrivée / départ sont estimés d'après le site, et se corrigent d'un clic.</p><div><button data-act="todo">Voir les vols à placer</button><button data-act="demo" class="ghost">Démonstration</button></div>`
+      : st.flights.length
+        ? `<h3>Aucun vol ${esc(dayLabel(st.day).toLowerCase())}</h3><p>Choisis un autre jour dans la barre du haut.</p>`
+        : `<h3>${f && f.error ? "Vols indisponibles" : "Chargement des vols…"}</h3><p>${esc(f && f.error ? f.error : "Lecture du tableau des vols de l'aéroport Marseille Provence.")}</p><div><button data-act="refresh">Réessayer</button><button data-act="demo" class="ghost">Démonstration</button></div>`;
+  }
+  function applyFeed(p) {
+    if (!p) return;
+    st.feed = p;
+    if (p.body && !st.demo) st.flights = C.normalizeFeed(p.body);
+    renderSource();
+    if (st.demo) return;
+    rebuild(); refreshPanel();
+    if (st.fm && !modalBusy()) renderFlightModal();
+    if (!$("sourceModal").classList.contains("hidden")) openSourceModal();
+  }
+  function startDemo() {
+    if (!st.demo) st.realEntries = st.entries;
+    st.demo = true;
+    const d = C.demoFeed(C.dayStartOf(st.day), Object.keys(STANDS));
+    st.flights = d.flights; st.entries = d.entries;
+    renderSource(); rebuild(); refreshPanel();
+  }
+  function stopDemo() {
+    st.demo = false;
+    st.entries = st.realEntries || emptyEntries(); st.realEntries = null;
+    st.flights = st.feed && st.feed.body ? C.normalizeFeed(st.feed.body) : [];
+    renderSource(); rebuild(); refreshPanel();
+  }
+  function openSourceModal() {
+    const m = $("sourceModal"), f = st.feed, b = f && f.body;
+    const n = b ? { arr: (b.arr || []).length, dep: (b.dep || []).length, ga: (b.ga || []).length } : null;
+    m.innerHTML = `<div class="sheet"><header><h2>Source des vols</h2><button class="x" data-act="close">✕</button></header>
+      <p>Les vols viennent du <b>tableau public de l'aéroport Marseille Provence</b>, lu comme dans la Boîte à outils COA (relais : immatriculations et types AeroDataBox quand ils sont connus, aviation générale et cargo hors tableau). Mise à jour toutes les 3 min. Aucun lien avec le GANTT.</p>
+      <p>Le site ne donne <b>pas les postes</b> : ils se saisissent ici, comme les heures de bloc (clic sur un vol ou sur un poste). Les saisies restent sur ce poste de travail.</p>
+      <div class="src-box">${st.demo ? "<b>Mode démonstration</b><small>Vols fictifs, aucune donnée réelle. Tes saisies réelles sont mises de côté.</small>" : b
+        ? `<b>${f.via === "site" ? "Lecture directe du site (relais indisponible, sans immatriculations)" : "Relais Boîte à outils COA"}</b><small>Mis à jour ${esc(new Date(f.at).toLocaleString("fr-FR"))} · ${n.arr} arrivées, ${n.dep} départs${n.ga ? `, ${n.ga} hors tableau (AG, cargo)` : ""}</small>${f.error ? `<small class="err">${esc(f.error)}</small>` : ""}`
+        : `<b>Aucune liste reçue</b><small>${esc((f && f.error) || "Chargement en cours…")}</small>`}</div>
+      ${unlockHtml()}
+      <div class="actions">${st.demo ? '<button data-act="undemo">Quitter la démonstration</button>' : '<button data-act="refresh">Actualiser maintenant</button><button data-act="demo" class="ghost">Démonstration</button>'}</div></div>`;
+    m.classList.remove("hidden");
+  }
+
+  // ── Interactions carte ──
+  function pick(px, py) {
+    const [rx, ry] = toRef(px, py);
+    let best = null, bd = Math.max(7, 12 / st.view.s);
+    for (const id of Object.keys(STANDS)) { const sd = STANDS[id], d = Math.hypot(rx - sd[4], ry - sd[5]); if (d < bd) { bd = d; best = id; } }
+    if (best) return { kind: "stand", id: best };
+    let bf = null; bd = Infinity;
+    for (const d of st.drawn) { const dist = Math.hypot(px - d.x, py - d.y); if (dist < d.r && dist < bd) { bd = dist; bf = d; } }
+    if (bf) return { kind: "flight", id: bf.it.v.id };
+    bd = Math.max(5, 8 / st.view.s);
+    for (const id of Object.keys(STANDS)) { const sd = STANDS[id], d = Math.hypot(rx - sd[0], ry - sd[1]); if (d < bd) { bd = d; best = id; } }
+    return best ? { kind: "stand", id: best } : null;
+  }
+  let drag = null, pinch = null;
+  const touches = new Map(); // doigts posés sur le plan (iPad / iPhone) : deux doigts = zoom
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    canvas.setPointerCapture(e.pointerId);
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      drag = null;
+      return;
+    }
+    drag = { x: e.clientX, y: e.clientY, ox: st.view.ox, oy: st.view.oy, moved: false };
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && touches.size >= 2) {
+      const [a, b] = [...touches.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      st.view.ox += mx - pinch.mx; st.view.oy += my - pinch.my;
+      if (pinch.d > 0) zoomAt(mx - r.left, my - r.top, d / pinch.d);
+      pinch = { d, mx, my }; st.autoFit = false; st.dirty = true;
+      return;
+    }
+    if (drag) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true; st.autoFit = false; st.view.ox = drag.ox + dx; st.view.oy = drag.oy + dy;
+      canvas.style.cursor = "grabbing"; st.dirty = true;
+      return;
+    }
+    const h = pick(e.clientX - r.left, e.clientY - r.top);
+    if ((h && st.hover && h.kind === st.hover.kind && h.id === st.hover.id) || (!h && !st.hover)) return;
+    st.hover = h; st.dirty = true;
+    canvas.style.cursor = h ? "pointer" : "grab";
+  });
+  canvas.addEventListener("pointercancel", (e) => { touches.delete(e.pointerId); pinch = null; drag = null; });
+  canvas.addEventListener("pointerup", (e) => {
+    touches.delete(e.pointerId);
+    if (pinch) { if (touches.size < 2) pinch = null; drag = null; return; }
+    const d = drag; drag = null; canvas.style.cursor = "grab";
+    if (!d || d.moved) return;
+    const r = canvas.getBoundingClientRect();
+    select(pick(e.clientX - r.left, e.clientY - r.top));
+  });
+  canvas.addEventListener("pointerleave", () => { if (st.hover) { st.hover = null; st.dirty = true; } });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+  canvas.addEventListener("dblclick", fit);
+  $("zin").addEventListener("click", () => zoomAt(cw / 2, ch / 2, 1.35));
+  $("zout").addEventListener("click", () => zoomAt(cw / 2, ch / 2, 1 / 1.35));
+  $("fit").addEventListener("click", fit);
+  $("tags").addEventListener("click", (e) => { st.tags = !st.tags; e.currentTarget.classList.toggle("active", st.tags); st.dirty = true; });
+
+  // ── Temps ──
+  function syncTime() {
+    $("play").textContent = st.playing ? "❚❚" : "▶";
+    $("live").classList.toggle("active", st.live);
+    renderDays();
+  }
+  function setManual(t) {
+    st.live = false;
+    if (Number.isFinite(t)) st.t = Math.max(0, Math.min(C.MINUTES_IN_DAY, t));
+    st.dirty = true; syncTime(); refreshPanel();
+  }
+  $("slider").addEventListener("input", (e) => { st.playing = false; setManual(Number(e.target.value)); });
+  $("play").addEventListener("click", togglePlay);
+  function togglePlay() {
+    st.playing = !st.playing;
+    if (st.playing) { st.live = false; if (st.t >= C.MINUTES_IN_DAY) st.t = 0; st.lastTick = performance.now(); }
+    syncTime();
+  }
+  $("speed").addEventListener("change", (e) => { st.speed = Number(e.target.value) || 1; });
+  function setDay(key) {
+    const changed = key !== st.day;
+    st.day = key;
+    if (st.demo && changed) { const d = C.demoFeed(C.dayStartOf(key), Object.keys(STANDS)); st.flights = d.flights; st.entries = d.entries; }
+    rebuild(); syncTime(); refreshPanel();
+  }
+  $("live").addEventListener("click", () => {
+    st.live = true; st.playing = false; st.t = C.nowMinutes();
+    setDay(C.dayKey(Date.now()));
+  });
+  $("days").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-day]"); if (!b) return;
+    st.live = false; setDay(b.dataset.day);
+  });
+  $("views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) setMode(b.dataset.view); });
+  $("zones").addEventListener("click", (e) => { const b = e.target.closest("[data-zone]"); if (b) zoomToZone(b.dataset.zone); });
+  $("hours").innerHTML = [0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${String(h).padStart(2, "0")}</span>`).join("");
+
+  // ── Listes, panneau, modales ──
+  function setTab(tab) {
+    st.tab = tab; st.listKey = "";
+    for (const x of $("tabs").children) x.classList.toggle("active", x.dataset.tab === tab);
+    renderList();
+  }
+  $("search").addEventListener("input", (e) => { st.query = e.target.value; st.listKey = ""; renderList(); });
+  $("search").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const q = st.query.trim().toUpperCase();
+    if (ALL_STANDS.includes(q)) select({ kind: "stand", id: q }, { focus: true });
+    else { const first = $("list").querySelector("[data-flight],[data-stand]"); if (first) first.click(); }
+  });
+  $("tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) setTab(b.dataset.tab); });
+  function onAction(act) {
+    const a = act.dataset.act, r = st.fm ? rotById(st.fm) : null;
+    switch (a) {
+      case "close": $("sourceModal").classList.add("hidden"); break;
+      case "source": openSourceModal(); break;
+      case "toplan": { const id = act.dataset.id; setMode("plan"); select({ kind: "stand", id }, { focus: true }); break; }
+      case "demo": $("sourceModal").classList.add("hidden"); startDemo(); break;
+      case "undemo": $("sourceModal").classList.add("hidden"); stopDemo(); break;
+      case "refresh": if (window.planAPI) { toast("Lecture des vols…"); window.planAPI.refreshFeed().then(applyFeed); } break;
+      case "todo": setMode("plan"); setTab("todo"); break;
+      case "fm-close": closeFlightModal(); break;
+      case "open": select({ kind: "flight", id: act.dataset.id }); break;
+      case "blk-now": setField(act.dataset.key, "block", roundMin(nowMs())); commit(); break;
+      case "blk-clear": setField(act.dataset.key, "block", null); commit(); break;
+      case "out-now": setField(act.dataset.key, "out", roundMin(nowMs())); commit(); break;
+      case "out-clear": setField(act.dataset.key, "out", null); commit(); break;
+      case "place": { const x = rotById(act.dataset.id); if (x) { setRot(x, "stand", act.dataset.stand); commit(); toast(`${x.arr ? x.arr.n : x.dep.n} placé au ${act.dataset.stand}`); } break; }
+      case "stand-pick": if (r) setStandFor(r, act.dataset.stand); break;
+      case "stand-set": if (r) setStandFor(r, $("fmStand").value); break;
+      case "stand-clear": if (r) { setRot(r, "stand", null); setRot(r, "nogate", 1); commit(); } break;
+      case "stand-confirm": if (r) { const it = st.items.find((i) => i.v.id === r.id); if (it) { setRot(r, "stand", it.parking); commit(); } } break;
+      case "gate-add": { const g = $("gNew").value, l = $("gNewS").value; if (g.trim()) { setGate(g, l); openGatesModal(); } break; }
+      case "gates": openGatesModal(); break;
+      case "unlock": { const c = $("mCode").value; if (!c) break;
+        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); } else toast("Code refusé"); }).catch(() => toast("Code refusé")); break; }
+      case "side": document.body.classList.toggle("side-open"); break;
+      case "gates-close": $("gatesModal").classList.add("hidden"); break;
+      case "fullscreen": toggleFullscreen(); break;
+      case "link": link(act.dataset.a, act.dataset.d); st.fm = act.dataset.a; commit(); break;
+      case "unlink": if (r && r.arr && r.dep) { unlink(r); st.fm = r.arr.key; commit(); } break;
+      case "unav-add": addUnav(act.dataset.stand, $("unavReason") && $("unavReason").value, $("unavTo") && $("unavTo").value); break;
+      case "unav-end": endUnav(act.dataset.uid); break;
+    }
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target instanceof Element ? e.target : null; if (!t) return;
+    const act = t.closest("[data-act]");
+    if (act) { e.preventDefault(); onAction(act); return; }
+    if (t === $("sourceModal")) { $("sourceModal").classList.add("hidden"); return; }
+    if (t === $("flightModal")) { closeFlightModal(); return; }
+    if (t === $("gatesModal")) { $("gatesModal").classList.add("hidden"); return; }
+    if (t.closest("#sourceBtn")) return openSourceModal();
+    if (t.closest("[data-close]")) return select(null);
+    if (t.closest("#flightModal")) return;
+    const sEl = t.closest("[data-stand]");
+    if (sEl) { e.preventDefault(); return select({ kind: "stand", id: sEl.dataset.stand }, { focus: st.mode === "plan" }); }
+    const fEl = t.closest("[data-flight]");
+    if (fEl) {
+      if (fEl.dataset.time && !st.live) { // clic sur un mouvement : on se place une minute avant
+        st.playing = false; st.t = Math.max(0, Number(fEl.dataset.time) - 1); syncTime();
+      }
+      document.body.classList.remove("side-open");
+      select({ kind: "flight", id: fEl.dataset.flight }, { focus: true });
+    }
+  });
+  // Saisies au clavier : heure validée à la sortie du champ ou par Entrée
+  document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLInputElement)) return;
+    const r = st.fm ? rotById(st.fm) : null;
+    if (t.dataset.blk || t.dataset.out) onTimeInput(t);
+    else if (t.dataset.gate) setGate(t.dataset.gate, t.value, t);
+    else if (t.id === "fmType" && r) { setRot(r, "type", t.value.trim()); commit(); }
+    else if (t.id === "fmReg" && r) { setRot(r, "reg", t.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")); commit(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+    if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+      if (e.target.id === "mCode") { onAction($("sourceModal").querySelector('[data-act="unlock"]')); return; }
+      if (e.target.id === "fmStand") { const r = st.fm ? rotById(st.fm) : null; if (r) setStandFor(r, e.target.value); return; }
+      if (e.target.id === "unavReason" || e.target.id === "unavTo") { const b = $("panel").querySelector('[data-act="unav-add"]'); if (b) onAction(b); return; }
+      if (e.target !== $("search")) { e.target.blur(); return; }
+    }
+    if (e.key === "Escape") {
+      if (st.fm) closeFlightModal();
+      else if (!$("gatesModal").classList.contains("hidden")) $("gatesModal").classList.add("hidden");
+      else if (!$("sourceModal").classList.contains("hidden")) $("sourceModal").classList.add("hidden");
+      else if (st.panel) select(null);
+      else if (typing) e.target.blur();
+      return;
+    }
+    if (typing || st.fm || !$("gatesModal").classList.contains("hidden")) return;
+    if (e.key === " ") { e.preventDefault(); togglePlay(); }
+    else if (e.key === "ArrowRight") setManual(st.t + (e.shiftKey ? 30 : 5));
+    else if (e.key === "ArrowLeft") setManual(st.t - (e.shiftKey ? 30 : 5));
+    else if (e.key === "/") { e.preventDefault(); $("search").focus(); }
+    else if (e.key === "z" || e.key === "Z") setMode("board");
+    else if (e.key === "p" || e.key === "P") setMode("plan");
+    else if (e.key === "f" || e.key === "F") toggleFullscreen();
+  });
+  window.addEventListener("resize", () => { resize(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { st.lastTick = performance.now(); st.dirty = true; } });
+
+  // ── Données internes (fiches MUA, règles par type, neutralisations, gabarits) ──
+  // Appli de bureau : livrées avec l'appli. Version web (iPad / iPhone) : chiffrées, ouvertes avec le code MUA.
+  const hasInternal = () => Object.keys(OPS.NEUTRALIZATION || {}).length > 0;
+  function applyInternal(d) {
+    if (!d) return false;
+    Object.assign(MUA, d.MUA || {});
+    for (const k of ["RULES_BY_TYPE", "NEUTRALIZATION", "PARKING_MAX_DIMENSIONS"]) OPS[k] = Object.assign(OPS[k] || {}, d[k] || {});
+    rebuild(); refreshPanel(); renderSource();
+    return true;
+  }
+  function unlockHtml() {
+    if (hasInternal() || !window.planAPI || !window.planAPI.unlock) return "";
+    return `<div class="src-box lock"><b>Données MUA verrouillées</b><small>Sans elles : pas de types par poste, ni de neutralisations, ni de gabarits (les postes « libres » ne tiennent compte que de l'occupation). Code MUA de la Boîte à outils COA :</small>
+      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="mCode" type="password" autocomplete="current-password" placeholder="code MUA">${btn("Déverrouiller", "unlock", {}, "prim")}</div></div>`;
+  }
+
+  // ── Glisser-déposer : un vol (liste, bac « à placer », case occupée) sur un poste (case du tableau ou poste du plan) ──
+  const findItem = (id) => st.items.find((i) => i.v.id === id) || st.unplaced.find((i) => i.v.id === id) || null;
+  function dragOkStands(id) {
+    const it = findItem(id); if (!it) return new Set();
+    const ctx = conflictCtx(id);
+    return new Set(C.compatibleStands(it.v.type, OPS, ZONE_IDS).filter((p) => !C.standConflict(p, it.v.type, it.start, it.end, ctx)));
+  }
+  function markDrop() {
+    for (const t of $("board").querySelectorAll(".tile[data-stand]")) {
+      const ok = Boolean(st.drag) && st.drag.ok.has(t.dataset.stand);
+      t.classList.toggle("drop-ok", ok); t.classList.toggle("drop-no", Boolean(st.drag) && !ok);
+      t.classList.toggle("drop-on", st.dropStand === t.dataset.stand);
+    }
+  }
+  // Poste sous le pointeur sur le plan (numéro ou repère d'arrêt), sans tenir compte des avions
+  function pickStand(px, py) {
+    const [rx, ry] = toRef(px, py);
+    let best = null, bd = Math.max(9, 16 / st.view.s);
+    for (const id of Object.keys(STANDS)) {
+      const sd = STANDS[id], d = Math.min(Math.hypot(rx - sd[4], ry - sd[5]), Math.hypot(rx - sd[0], ry - sd[1]));
+      if (d < bd) { bd = d; best = id; }
+    }
+    return best;
+  }
+  function dropTarget(e) {
+    const t = e.target instanceof Element ? e.target : null;
+    const tile = t && t.closest("#board .tile[data-stand]");
+    if (tile) return tile.dataset.stand;
+    if (t === canvas && st.mode === "plan") { const r = canvas.getBoundingClientRect(); return pickStand(e.clientX - r.left, e.clientY - r.top); }
+    return null;
+  }
+  function endDrag() {
+    st.drag = null; st.dropStand = null; document.body.classList.remove("dragging");
+    markDrop(); st.boardKey = ""; st.listKey = ""; st.dirty = true;
+  }
+  document.addEventListener("dragstart", (e) => {
+    const el = e.target instanceof Element ? e.target.closest("[data-drag]") : null;
+    const r = el && rotById(el.dataset.drag);
+    if (!r) return;
+    st.drag = { id: r.id, ok: dragOkStands(r.id) };
+    e.dataTransfer.setData("text/plain", r.id); e.dataTransfer.effectAllowed = "move";
+    document.body.classList.add("dragging"); markDrop(); st.dirty = true;
+  });
+  document.addEventListener("dragover", (e) => {
+    if (!st.drag) return;
+    const id = dropTarget(e);
+    if (id) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
+    if (id !== st.dropStand) { st.dropStand = id; markDrop(); st.dirty = true; }
+  });
+  document.addEventListener("drop", (e) => {
+    if (!st.drag) return;
+    e.preventDefault();
+    const id = dropTarget(e), r = rotById(st.drag.id), ok = st.drag.ok.has(id), it = findItem(st.drag.id);
+    endDrag();
+    if (!id || !r) return;
+    const why = it ? C.standConflict(id, it.v.type, it.start, it.end, conflictCtx(r.id)) : "";
+    const badType = it && ZONE_IDS.includes(id) && !C.compatibleStands(it.v.type, OPS, [id]).length;
+    setRot(r, "stand", id); commit();
+    toast(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}` + (ok ? "" : ` — ⚠ ${why || (badType ? "type non prévu sur ce poste" : "à vérifier")}`));
+  });
+  document.addEventListener("dragend", () => { if (st.drag) endDrag(); });
+
+  // ── Table portes → postes (portes au contact : 1 porte = 1 poste) ──
+  const gateNorm = (g) => String(g || "").toUpperCase().replace(/\s+/g, "").replace(/^0+(?=\w)/, "");
+  const gateSort = (a, b) => { const na = parseInt(a, 10), nb = parseInt(b, 10); return (isNaN(na) ? 1e3 : na) - (isNaN(nb) ? 1e3 : nb) || a.localeCompare(b); };
+  function setGate(g, text, input) {
+    const k = gateNorm(g); if (!k) return;
+    const list = String(text || "").toUpperCase().split(/[\s,;\/+]+/).filter(Boolean);
+    const bad = list.filter((x) => !ALL_STANDS.includes(x));
+    if (bad.length) { if (input) input.classList.add("bad"); return toast(`Poste inconnu : ${bad.join(", ")}`); }
+    if (input) input.classList.remove("bad");
+    const G = st.entries.gates || (st.entries.gates = {});
+    for (const x of Object.keys(G)) if (gateNorm(x) === k) delete G[x];
+    if (list.length) G[k] = list;
+    commit();
+  }
+  function openGatesModal() {
+    const m = $("gatesModal"), G = st.entries.gates || {}, seen = new Map();
+    for (const f of st.flights) if (f.dir === "D" && f.porte) { const k = gateNorm(f.porte), x = seen.get(k) || { n: 0, term: f.term }; x.n++; seen.set(k, x); }
+    const keys = Array.from(new Set([...seen.keys(), ...Object.keys(G).map(gateNorm)])).sort((a, b) => ((seen.get(a) || {}).term || "").localeCompare((seen.get(b) || {}).term || "") || gateSort(a, b));
+    const val = (k) => { const e = Object.entries(G).find(([g]) => gateNorm(g) === k); return e ? e[1].join(" ") : ""; };
+    m.innerHTML = `<div class="sheet gates"><header><h2>Portes → postes</h2><button class="x" data-act="gates-close">✕</button></header>
+      <p>Une porte <b>au contact (passerelle)</b> donne le poste : les départs de cette porte, et leur arrivée, y sont placés d'office, en pointillé « à confirmer ». Un poste saisi ou glissé prime toujours. Porte <b>bus</b> : laisser vide. Plusieurs postes possibles (ex. porte 20 → 8B 8C) : le premier libre est pris.</p>
+      <p class="small">Table gardée sur ce poste de travail uniquement (donnée interne, jamais envoyée sur GitHub). Portes ci-dessous : celles du programme reçu du site.</p>
+      <div class="gtable">${keys.map((k) => { const x = seen.get(k); return `<label><span><b>${esc(k)}</b><small>${esc(x ? x.term || "" : "")}${x ? " · " + x.n + " vol" + (x.n > 1 ? "s" : "") : " · hors programme"}</small></span><input class="tin" data-gate="${esc(k)}" value="${esc(val(k))}" placeholder="bus" maxlength="30"></label>`; }).join("")}</div>
+      <div class="gadd"><input class="tin" id="gNew" placeholder="porte" maxlength="5"><input class="tin" id="gNewS" placeholder="poste(s)" maxlength="30">${btn("Ajouter", "gate-add")}</div></div>`;
+    m.classList.remove("hidden");
+  }
+
+  // ── Plein écran ──
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => toast("Plein écran indisponible"));
+  }
+  document.addEventListener("fullscreenchange", () => { $("fsBtn").classList.toggle("active", Boolean(document.fullscreenElement)); setTimeout(resize, 60); });
+
+  // ── Boucle ──
+  let lastSrc = 0, lastPanel = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) return;
+    if (st.live) {
+      const t = C.nowMinutes();
+      if (Math.abs(t - st.t) > 0.004) { st.t = t; st.dirty = true; }
+      const today = C.dayKey(Date.now());
+      if (today !== st.day) setDay(today);
+      else if (Date.now() - st.lastRebuild > 60000) rebuild(); // occupations ouvertes (avion au bloc sans départ connu)
+    } else if (st.playing) {
+      st.t += Math.min(0.25, (now - st.lastTick) / 1000) * st.speed;
+      if (st.t >= C.MINUTES_IN_DAY) { st.t = C.MINUTES_IN_DAY; st.playing = false; syncTime(); }
+      st.dirty = true;
+    }
+    st.lastTick = now;
+    if (now - lastSrc > 30000) { lastSrc = now; renderSource(); }
+    const animating = st.drawn.some((d) => d.justBlocked);
+    if (!st.dirty && !(animating && now - st.lastDraw > 40) && now - st.lastDraw < 1000) return;
+    draw(now);
+    renderList();
+    if (st.panel && (st.live || st.playing) && now - lastPanel > 1500) { lastPanel = now; refreshPanel(); }
+  }
+
+  // ── Démarrage ──
+  $("standList").innerHTML = ALL_STANDS.map((id) => `<option value="${esc(id)}"></option>`).join("");
+  $("typeList").innerHTML = Object.keys(OPS.AIRCRAFT_DIMENSIONS).map((t) => `<option value="${esc(t)}"></option>`).join("");
+  resize(); fit(); syncTime(); renderSource(); rebuild();
+  canvas.style.cursor = "grab";
+  // Aides de mise au point : index.html?demo=1&t=600 (démonstration figée à 10:00 Z)
+  const params = new URLSearchParams(location.search);
+  const boot = window.planAPI ? window.planAPI.getEntries().then((E) => { if (E && !st.demo) st.entries = sanitize(E); else if (E) st.realEntries = sanitize(E); }).catch(() => {}) : Promise.resolve();
+  if (params.get("demo") === "1") startDemo();
+  if (params.has("t")) setManual(Number(params.get("t")));
+  if (params.get("view") === "board") setMode("board");
+  boot.then(() => {
+    if (!window.planAPI) return;
+    if (window.planAPI.getInternal && !hasInternal()) window.planAPI.getInternal().then(applyInternal).catch(() => {});
+    window.planAPI.onFeed(applyFeed);
+    return window.planAPI.getFeed().then((p) => { if (p) applyFeed(p); else rebuild(); });
+  });
+  requestAnimationFrame(frame);
+})();

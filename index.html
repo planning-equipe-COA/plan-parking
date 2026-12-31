@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://coa-notam.k8ggjsddnp.workers.dev; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self';" />
+  <title>Plan Parking LFML</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Plan Parking" />
+  <meta name="theme-color" content="#0a0f1a" />
+  <script defer src="lib/core.js"></script>
+  <script defer src="data/map-data.js"></script>
+  <script defer src="data/stands-data.js"></script>
+  <script defer src="data/ops-data.js"></script>
+  <script defer src="web-api.js"></script>
+  <script defer src="src/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-mark"></span><div><div class="brand-name">Plan Parking</div><div class="brand-sub">LFML · Marseille Provence</div></div></div>
+    <button class="hbtn sidebtn" data-act="side" title="Liste des vols">☰</button>
+    <nav class="days" id="days" aria-label="Jour affiché"></nav>
+    <nav class="views" id="views" aria-label="Vue">
+      <button data-view="plan" class="active" title="Plan des postes (P)">Plan</button>
+      <button data-view="board" title="Tous les postes par zone, d'un coup d'œil (Z)">Zones</button>
+    </nav>
+    <div class="grow"></div>
+    <div class="kpis" id="kpis"></div>
+    <button class="hbtn" data-act="gates" title="Table portes → postes : place d'office les vols des portes au contact">Portes</button>
+    <button class="hbtn" id="fsBtn" data-act="fullscreen" title="Plein écran (F)">⛶</button>
+    <button class="source" id="sourceBtn" title="Source des vols : site de l'aéroport Marseille Provence"><span class="dot" id="sourceDot"></span><span id="sourceText">Chargement des vols…</span></button>
+  </header>
+
+  <main class="layout">
+    <aside class="side" id="side">
+      <div class="side-head">
+        <input id="search" class="search" type="search" placeholder="Poste, immat, vol…" autocomplete="off" spellcheck="false" />
+        <div class="tabs" id="tabs">
+          <button data-tab="moves" class="active">Mouvements</button>
+          <button data-tab="todo" title="Vols sans poste">À placer <span class="badge" id="todoN"></span></button>
+          <button data-tab="stands">Postes</button>
+        </div>
+      </div>
+      <div class="side-list" id="list"></div>
+    </aside>
+
+    <section class="map" id="map">
+      <canvas id="canvas"></canvas>
+      <div class="map-tools">
+        <button id="zin" title="Zoomer">+</button>
+        <button id="zout" title="Dézoomer">−</button>
+        <button id="fit" title="Ajuster à la fenêtre (double-clic)">⤢</button>
+        <button id="tags" class="active" title="Étiquettes avion">Aa</button>
+      </div>
+      <div class="zones" id="zones"></div>
+      <div class="board hidden" id="board"></div>
+      <div class="legend">
+        <span><i class="c-free"></i>Libre</span>
+        <span><i class="c-arr"></i>Arrivée</span>
+        <span><i class="c-blk"></i>Au bloc</span>
+        <span><i class="c-prk"></i>Au poste</span>
+        <span><i class="c-dep"></i>Départ / repoussage</span>
+        <span><i class="c-neu"></i>Neutralisé</span>
+        <span><i class="c-una"></i>Indisponible</span>
+      </div>
+      <div class="offmap hidden" id="offmap"></div>
+      <div class="empty hidden" id="empty"></div>
+      <aside class="panel hidden" id="panel"></aside>
+    </section>
+  </main>
+
+  <footer class="time">
+    <div class="clock"><span id="clock">--:--</span><small>Z</small></div>
+    <button class="round" id="play" title="Lecture / pause (Espace)">▶</button>
+    <select id="speed" title="Vitesse de lecture">
+      <option value="1">1 min/s</option>
+      <option value="5" selected>5 min/s</option>
+      <option value="15">15 min/s</option>
+      <option value="60">1 h/s</option>
+    </select>
+    <div class="track" id="track">
+      <canvas id="load"></canvas>
+      <input id="slider" type="range" min="0" max="1440" step="1" aria-label="Heure affichée" />
+      <div class="hours" id="hours"></div>
+    </div>
+    <button class="live" id="live" title="Suivre l'heure réelle (jour et heure Zulu)"><span class="dot"></span>Direct</button>
+  </footer>
+
+  <div class="modal hidden" id="sourceModal" role="dialog" aria-modal="true"></div>
+  <div class="modal hidden" id="flightModal" role="dialog" aria-modal="true"></div>
+  <div class="modal hidden" id="gatesModal" role="dialog" aria-modal="true"></div>
+  <div class="toast hidden" id="toast" role="status"></div>
+  <datalist id="standList"></datalist>
+  <datalist id="typeList"></datalist>
+</body>
+</html>
