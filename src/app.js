@@ -106,10 +106,31 @@
     const r = C.rotationItems(st.rots, E, st.dayMs, nowMs(), OPS.AIRCRAFT_DIMENSIONS);
     st.items = r.items; st.unplaced = r.unplaced;
     st.unavSlots = C.unavailabilitySlots(E.unavs, st.dayMs);
+    const cctx = { unavSlots: st.unavSlots, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS };
+    st.conflicts = C.findConflicts(st.items, cctx, OPS, ZONE_IDS);
+    st.sugg = C.planSuggestions(st.unplaced, st.items, cctx, OPS, ZONE_IDS, suggestOpts());
     st.lastRebuild = Date.now();
     st.listKey = ""; st.boardKey = ""; st.zonesKey = ""; st.dirty = true;
     drawLoad(); renderDays(); renderEmpty(); renderTabs();
   }
+  // Propositions : porte au contact, zone attendue, habitudes de la compagnie (postes saisis ces 3 derniers jours)
+  function suggestOpts() {
+    const alOf = new Map(st.flights.map((f) => [f.key, f.al])), hist = new Map();
+    for (const [k, e] of Object.entries(st.entries.flights || {})) {
+      const al = e.stand && alOf.get(k); if (!al) continue;
+      const m = hist.get(al) || hist.set(al, new Map()).get(al); m.set(e.stand, (m.get(e.stand) || 0) + 1);
+    }
+    const zoneIds = new Map(ZONES.map((z) => [z.name, new Set(z.parkings)]));
+    return (it) => {
+      const v = it.v, leg = v.r.arr || v.r.dep || {}, first = expectedZone(v);
+      return { gate: C.gateStands(st.entries.gates, v.porte), zone: zoneIds.get(first) || new Set(), hist: hist.get(leg.al) || new Map() };
+    };
+  }
+  const expectedZone = (v) => (v.cargo ? "Fret" : v.ga ? "Aviation Générale" : v.term === "T2" ? "Terminal 2" : v.term === "T1" ? "Terminal 1" : "");
+  const bestSugg = (id) => { const l = st.sugg && st.sugg.get(id); return l && l[0] ? l[0] : null; };
+  // Conflits encore à venir (fin après l'heure affichée), du plus proche au plus lointain
+  const openConflicts = () => [...(st.conflicts || new Map()).values()].filter((c) => c.it.end > st.t).sort((a, b) => a.it.start - b.it.start);
+  const conflictStands = () => new Set(openConflicts().map((c) => c.it.parking));
   const activeAt = (t) => {
     const out = [];
     for (const it of st.items) { const ph = C.computePhase(it, t); if (ph) out.push({ it, ph }); }
@@ -185,6 +206,15 @@
     }
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.font = `600 ${size}px Inter, system-ui, sans-serif`;
+    const cs = conflictStands(); // anneau rouge fixe (pas d'animation continue : batterie de l'iPhone)
+    if (cs.size) {
+      ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2.2;
+      for (const id of cs) {
+        const sd = STANDS[id]; if (!sd) continue;
+        const l = toScreen(sd[4], sd[5]);
+        ctx.beginPath(); ctx.arc(l[0], l[1], size * 1.25 + 4, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
     for (const id of Object.keys(STANDS)) {
       const sd = STANDS[id], l = toScreen(sd[4], sd[5]);
       if (l[0] < -30 || l[1] < -30 || l[0] > cw + 30 || l[1] > ch + 30) continue;
@@ -322,13 +352,13 @@
       .sort((a, b) => Math.abs(a.start - st.t) - Math.abs(b.start - st.t)).slice(0, 40).sort((a, b) => a.start - b.start);
     if (!st.unplaced.length) return "";
     return `<div class="tray"><span class="tray-lbl" title="Glisser un vol sur une case pour lui donner ce poste">À placer <b>${st.unplaced.length}</b></span><div class="tray-list">` +
-      (list.length ? list.map((it) => `<button class="dchip" draggable="true" data-drag="${esc(it.v.id)}" data-flight="${esc(it.v.id)}" title="Glisser sur un poste, ou clic pour ouvrir"><b>${fmtDayMin(it.v.r.arr ? it.start : it.end)}</b>${esc(it.v.r.arr ? it.v.vol : it.v.volDep)}<small>${esc(it.v.type || it.v.model || "?")}${it.v.porte ? " · porte " + esc(it.v.porte) : ""}</small></button>`).join("")
+      (list.length ? list.map((it) => `<button class="dchip" draggable="true" data-drag="${esc(it.v.id)}" data-flight="${esc(it.v.id)}" title="Glisser sur un poste, ou clic pour ouvrir"><b>${fmtDayMin(it.v.r.arr ? it.start : it.end)}</b>${esc(it.v.r.arr ? it.v.vol : it.v.volDep)}<small>${esc(it.v.type || it.v.model || "?")}${it.v.porte ? " · porte " + esc(it.v.porte) : ""}${bestSugg(it.v.id) ? " · → " + esc(bestSugg(it.v.id).id) + " ?" : ""}</small></button>`).join("")
         : '<span class="tray-none">Aucun vol à placer dans les 6 h autour de l\'heure affichée.</span>') + "</div></div>";
   }
   function renderBoard(states) {
     if (st.drag) return; // pas de nouveau rendu pendant un glisser-déposer (la case survolée disparaîtrait)
     const sel = st.sel && st.sel.kind === "stand" ? st.sel.id : "";
-    const zs = C.zoneSummary(ZONES, states);
+    const zs = C.zoneSummary(ZONES, states), cs = conflictStands();
     let html = "";
     for (const z of zs) {
       // largeur visée : 3 rangées de cases pour les grosses zones, 2 pour les moyennes, 1 pour les petites
@@ -336,9 +366,9 @@
       html += `<section class="bz${z.free ? "" : " full"}" style="flex:${cols} 1 ${cols * 64 + 18}px"><header><h3>${esc(z.name)}</h3><span class="bz-n"><b>${z.free}</b>libre${z.free > 1 ? "s" : ""} / ${z.total}</span></header>${zoneBar(z, states)}<div class="tiles">`;
       for (const id of z.ids) {
         const x = states.get(id), ti = tileInfo(id, x);
-        const guess = x.it && x.it.v.standFrom === "porte";
+        const guess = x.it && x.it.v.standFrom === "porte", cf = cs.has(id);
         const drag = x.it && x.state === "occupied" ? ` draggable="true" data-drag="${esc(x.it.v.id)}"` : "";
-        html += `<button class="tile s-${x.state}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
+        html += `<button class="tile s-${x.state}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${cf ? " conf" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((cf ? "⚠ Conflit à revoir sur ce poste. " : "") + (guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
       }
       html += "</div></section>";
     }
@@ -528,19 +558,39 @@
   function flightMatches(f, q) {
     return [f.immat, f.vol, f.volDep, f.type, f.origin, f.dest, f.cie, f.stand].some((x) => String(x || "").toUpperCase().replace(/\s+/g, "").includes(q.replace(/\s+/g, "")));
   }
+  function standChip(f) {
+    const c = st.conflicts && st.conflicts.get(f.id);
+    if (f.stand) return `<span class="row-stand${f.standFrom ? " guess" : ""}${c ? " bad" : ""}" title="${esc(c ? "⚠ " + c.msg : f.standFrom ? `D'après la porte ${f.porte} (à confirmer)` : "")}">${esc(f.stand)}${c ? " ⚠" : ""}</span>`;
+    const b = bestSugg(f.id);
+    return b ? `<span class="row-stand sugg" title="Proposé : ${esc(b.id)}${b.why.length ? " (" + esc(b.why.join(", ")) + ")" : ""}">${esc(b.id)} ?</span>` : '<span class="row-stand todo">à placer</span>';
+  }
   const fmtDayMin = (m) => (m < 0 ? "veille" : m >= C.MINUTES_IN_DAY ? "lendemain" : C.fmtTime(m));
   function renderTabs() {
-    const n = st.unplaced.length;
+    const n = st.unplaced.length, k = openConflicts().length;
     $("todoN").textContent = n ? String(n) : "";
+    $("confN").textContent = k ? String(k) : "";
+    const b = $("confBtn"); b.classList.toggle("hidden", !k); b.textContent = `⚠ ${k}`;
+    b.title = k ? `${k} conflit${k > 1 ? "s" : ""} de poste à revoir` : "";
   }
   function renderList() {
     const q = st.query.trim().toUpperCase();
     const el = $("list");
     const bucket = Math.floor(st.t);
-    const key = [st.tab, q, st.day, st.items.length, st.unplaced.length, st.lastRebuild, st.tab === "stands" ? activeAt(st.t).map((a) => a.it.parking + a.ph.phase).join(",") : bucket, st.sel ? st.sel.kind + st.sel.id : ""].join("|");
+    const key = [st.tab, q, st.day, st.items.length, st.unplaced.length, st.lastRebuild, st.tab === "conf" ? Math.floor(st.t / 5) : "", st.tab === "stands" ? activeAt(st.t).map((a) => a.it.parking + a.ph.phase).join(",") : bucket, st.sel ? st.sel.kind + st.sel.id : ""].join("|");
     if (key === st.listKey || st.drag) return;
     st.listKey = key;
     const selId = st.sel && st.sel.kind === "flight" ? st.sel.id : null;
+    if (st.tab === "conf") {
+      let list = openConflicts();
+      if (q) list = list.filter((c) => c.it.parking.includes(q) || flightMatches(c.it.v, q));
+      el.innerHTML = list.length ? '<div class="list-tip">Vols placés sur un poste qui pose problème (à partir de l\'heure affichée). Clic : ouvrir le vol et choisir un autre poste.</div>' + list.map((c) => {
+        const f = c.it.v, t = f.r.arr ? c.it.start : c.it.end;
+        return `<button class="row conf${selId === f.id ? " sel" : ""}" data-flight="${esc(f.id)}" data-time="${Math.max(0, Math.round(c.it.start))}">` +
+          `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" ? c.msg : "Poste " + c.msg)}</small></span>` +
+          `<span class="row-stand bad">${esc(c.it.parking)}</span></button>`;
+      }).join("") : `<div class="list-empty">${q ? "Aucun conflit ne correspond." : "Aucun conflit de poste à venir."}</div>`;
+      return;
+    }
     if (st.tab === "moves" || st.tab === "todo") {
       const todo = st.tab === "todo";
       let mv = C.movements(todo ? st.unplaced : st.items.concat(st.unplaced));
@@ -551,16 +601,17 @@
       }
       let nextIdx = mv.findIndex((m) => m.t >= st.t);
       if (nextIdx < 0) nextIdx = mv.length;
-      el.innerHTML = (todo ? '<div class="list-tip">Vols sans poste : clic pour choisir un poste libre et compatible.</div>' : "") + mv.map((m, i) => {
+      const nSugg = todo ? st.unplaced.filter((it) => bestSugg(it.v.id)).length : 0;
+      el.innerHTML = (todo ? `<div class="list-tip">Vols sans poste. Poste proposé en pointillé (libre, compatible, porte / zone / habitudes) : ✓ pour le valider, ou clic pour choisir.${nSugg ? `<br>${btn(`Placer les ${nSugg} vols proposés`, "sugg-all", {}, "prim")}` : ""}</div>` : "") + mv.map((m, i) => {
         const f = m.it.v, past = m.t < st.t, soon = !past && m.t - st.t <= 15;
         const leg = m.kind === "arr" ? f.r.arr : f.r.dep;
         const route = m.kind === "arr" ? `de ${esc(f.origin || "?")}` : `vers ${esc(f.dest || "?")}`;
         const blk = fEntry(leg && leg.key).block ? '<i class="blk-ok" title="Bloc saisi">●</i>' : "";
-        return (i === nextIdx ? '<div class="now-line"><span>maintenant</span></div>' : "") +
+        return (i === nextIdx ? '<div class="now-line"><span>maintenant</span></div>' : "") + (todo && !f.stand && bestSugg(f.id) ? '<div class="rwrap">' : "") +
           `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" draggable="true" data-drag="${esc(f.id)}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
           `<span class="row-time">${C.fmtTime(m.t)}${blk}</span><span class="row-kind">${m.kind === "arr" ? "ARR" : "DEP"}</span>` +
           `<span class="row-main"><b>${esc(leg ? leg.n : "—")}</b><small>${esc(f.type || f.model || "type ?")} · ${esc(f.immat || "—")} · ${route}</small></span>` +
-          (f.stand ? `<span class="row-stand${f.standFrom ? " guess" : ""}"${f.standFrom ? ` title="D'après la porte ${esc(f.porte)} (à confirmer)"` : ""}>${esc(f.stand)}</span>` : '<span class="row-stand todo">à placer</span>') + "</button>";
+          standChip(f) + "</button>" + (todo && !f.stand && bestSugg(f.id) ? `<button class="sugg-ok" data-act="sugg-ok" data-id="${esc(f.id)}" title="Placer au ${esc(bestSugg(f.id).id)}">✓</button></div>` : "");
       }).join("") + (nextIdx === mv.length ? '<div class="now-line"><span>maintenant</span></div>' : "");
       if (st.live || st.playing || st.lastList !== bucket) {
         const nl = el.querySelector(".now-line");
@@ -713,7 +764,7 @@
       `<p class="hint">${esc(why)}</p></section>`;
   }
   function preferredZones(v) {
-    const first = v.cargo ? "Fret" : v.ga ? "Aviation Générale" : v.term === "T2" ? "Terminal 2" : v.term === "T1" ? "Terminal 1" : "";
+    const first = expectedZone(v);
     return ZONES.slice().sort((a, b) => (b.name === first) - (a.name === first));
   }
   function standPickerHtml(r, v, sp) {
@@ -721,6 +772,8 @@
     const comp = new Set(C.compatibleStands(v.type, OPS, ZONE_IDS)), ctx = conflictCtx(r.id);
     let h = `<section class="fm-stand"><h3>Poste</h3><div class="stand-row"><input class="tin stand-in" id="fmStand" list="standList" value="${esc(v.stand)}" placeholder="ex. 25B" maxlength="5">` +
       btn("Placer", "stand-set", {}, "prim") + (v.stand ? btn("Retirer le poste", "stand-clear") : "") + "</div>";
+    const best = !v.stand ? bestSugg(r.id) : null;
+    if (best) h += `<div class="sugg-best"><span>Proposé : <b>${esc(best.id)}</b>${best.why.length ? ` <small>(${esc(best.why.join(", "))})</small>` : ""}</span>${btn("Placer au " + best.id, "stand-pick", { stand: best.id }, "prim")}</div>`;
     if (v.standFrom === "porte") h += `<p class="guess-info">Poste déduit de la porte ${esc(v.porte)} (table « Portes → postes »). ${btn("Confirmer " + v.stand, "stand-confirm", {}, "prim")}</p>`;
     else if (v.porte && !v.stand) h += `<p class="hint">Porte ${esc(v.porte)} : pas de poste associé dans la table « Portes → postes » (porte bus, ou à compléter).</p>`;
     if (v.stand) {
@@ -1008,6 +1061,13 @@
         if (window.planAPI.unlock && !hasInternal()) window.planAPI.unlock(c).then(applyInternal).catch(() => {}); // même code : ouvre aussi les données MUA
         syncEnable(c); break; }
       case "sync-now": syncRound(); toast("Synchro…"); break;
+      case "sugg-ok": { const rr = rotById(act.dataset.id), b = bestSugg(act.dataset.id); if (rr && b) { setRot(rr, "stand", b.id); commit(); toast(`${rr.arr ? rr.arr.n : rr.dep.n} placé au ${b.id}`); } break; }
+      case "sugg-all": {
+        const list = st.unplaced.map((it) => [rotById(it.v.id), bestSugg(it.v.id)]).filter(([rr, b]) => rr && b);
+        if (!list.length || !confirm(`Placer ${list.length} vol${list.length > 1 ? "s" : ""} sur le poste proposé ?\nChaque poste reste modifiable ensuite.`)) break;
+        for (const [rr, b] of list) setRot(rr, "stand", b.id);
+        commit(); toast(`${list.length} vols placés`); break; }
+      case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
       case "sync-off": syncDisable(); break;
       case "side": document.body.classList.toggle("side-open"); break;
       case "gates-close": $("gatesModal").classList.add("hidden"); break;

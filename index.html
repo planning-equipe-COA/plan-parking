@@ -31,6 +31,7 @@
     </nav>
     <div class="grow"></div>
     <div class="kpis" id="kpis"></div>
+    <button class="hbtn conf hidden" id="confBtn" data-act="conflicts"></button>
     <button class="hbtn" data-act="gates" title="Table portes → postes : place d'office les vols des portes au contact">Portes</button>
     <button class="hbtn" id="fsBtn" data-act="fullscreen" title="Plein écran (F)">⛶</button>
     <button class="source" id="sourceBtn" title="Source des vols : site de l'aéroport Marseille Provence"><span class="dot" id="sourceDot"></span><span id="sourceText">Chargement des vols…</span></button>
@@ -44,6 +45,7 @@
           <button data-tab="moves" class="active">Mouvements</button>
           <button data-tab="todo" title="Vols sans poste">À placer <span class="badge" id="todoN"></span></button>
           <button data-tab="stands">Postes</button>
+          <button data-tab="conf" title="Conflits de poste à revoir">Conflits <span class="badge bad" id="confN"></span></button>
         </div>
       </div>
       <div class="side-list" id="list"></div>
