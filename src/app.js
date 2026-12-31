@@ -34,7 +34,7 @@
   const emptyEntries = () => ({ version: 1, flights: {}, links: {}, unlinks: {}, unavs: [], gates: Object.assign({}, DEFAULT_GATES) });
 
   const st = {
-    flights: [], entries: emptyEntries(), realEntries: null, feed: null, rots: [], unplaced: [], unavSlots: [],
+    flights: [], entries: emptyEntries(), realEntries: null, sdoc: {}, feed: null, rots: [], unplaced: [], unavSlots: [],
     demo: false, mode: "plan", boardKey: "", zonesKey: "", panel: null, fm: null,
     day: C.dayKey(Date.now()), dayMs: C.dayStart(Date.now()), live: true, t: C.nowMinutes(), playing: false, speed: 5,
     items: [], tags: true, tab: "moves", query: "",
@@ -452,7 +452,7 @@
   // Les saisies de plus de 3 jours sont oubliées (clé = sens|vol|heure locale du programme)
   function pruned(E) {
     const lim = Date.now() - 3 * C.DAY_MS, old = (k) => { const ms = C.parisToMs(String(k).split("|")[2] || ""); return ms != null && ms < lim; };
-    const out = { version: 1, flights: {}, links: {}, unlinks: {}, unavs: [], gates: E.gates || {} };
+    const out = { version: 1, flights: {}, links: {}, unlinks: {}, unavs: [], gates: E.gates || {}, at: Date.now(), sync: st.sdoc };
     for (const [k, v] of Object.entries(E.flights || {})) if (!old(k)) out.flights[k] = v;
     for (const [k, v] of Object.entries(E.links || {})) if (!old(k)) out.links[k] = v;
     for (const [k, v] of Object.entries(E.unlinks || {})) if (!old(k)) out.unlinks[k] = v;
@@ -465,12 +465,18 @@
       gates: o.gates && typeof o.gates === "object" ? o.gates : Object.assign({}, DEFAULT_GATES) };
   }
   let saveTimer = null;
+  function saveLocal() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => window.planAPI.saveEntries(pruned(st.entries)).then((ok) => { if (!ok) toast("Saisie non enregistrée sur le disque"); }), 250);
+  }
   function commit() {
     rebuild(); refreshPanel();
     if (st.fm) renderFlightModal();
     if (st.demo || !window.planAPI) return;
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => window.planAPI.saveEntries(pruned(st.entries)).then((ok) => { if (!ok) toast("Saisie non enregistrée sur le disque"); }), 250);
+    const now = Date.now();
+    st.sdoc = C.syncPrune(C.syncStamp(st.sdoc, st.entries, now), now); // chaque élément modifié est daté
+    saveLocal();
+    syncSoon();
   }
   function link(aKey, dKey) {
     const E = st.entries;
@@ -797,7 +803,8 @@
     const dot = $("sourceDot"), txt = $("sourceText"), f = st.feed;
     const fresh = f && f.body && Date.now() - f.at < 10 * 60e3 && !f.stale;
     dot.className = "dot " + (st.demo ? "demo" : fresh ? "ok" : f && f.body ? "warn" : f ? "err" : "off");
-    txt.textContent = st.demo ? "Démonstration" : f && f.body ? `Site aéroport · ${ago(f.at)}${fresh ? "" : " ⚠"}` : f && f.error ? "Vols indisponibles" : "Chargement des vols…";
+    txt.textContent = (st.demo ? "Démonstration" : f && f.body ? `Site aéroport · ${ago(f.at)}${fresh ? "" : " ⚠"}` : f && f.error ? "Vols indisponibles" : "Chargement des vols…")
+      + (SY.on && !st.demo ? (SY.err ? " · synchro ⚠" : " · synchro ✓") : "");
   }
   function renderEmpty() {
     const el = $("empty");
@@ -839,11 +846,12 @@
     const n = b ? { arr: (b.arr || []).length, dep: (b.dep || []).length, ga: (b.ga || []).length } : null;
     m.innerHTML = `<div class="sheet"><header><h2>Source des vols</h2><button class="x" data-act="close">✕</button></header>
       <p>Les vols viennent du <b>tableau public de l'aéroport Marseille Provence</b>, lu comme dans la Boîte à outils COA (relais : immatriculations et types AeroDataBox quand ils sont connus, aviation générale et cargo hors tableau). Mise à jour toutes les 3 min. Aucun lien avec le GANTT.</p>
-      <p>Le site ne donne <b>pas les postes</b> : ils se saisissent ici, comme les heures de bloc (clic sur un vol ou sur un poste). Les saisies restent sur ce poste de travail.</p>
+      <p>Le site ne donne <b>pas les postes</b> : ils se saisissent ici, comme les heures de bloc (clic sur un vol ou sur un poste). Les saisies restent sur cet appareil, sauf synchro activée ci-dessous.</p>
       <div class="src-box">${st.demo ? "<b>Mode démonstration</b><small>Vols fictifs, aucune donnée réelle. Tes saisies réelles sont mises de côté.</small>" : b
         ? `<b>${f.via === "site" ? "Lecture directe du site (relais indisponible, sans immatriculations)" : "Relais Boîte à outils COA"}</b><small>Mis à jour ${esc(new Date(f.at).toLocaleString("fr-FR"))} · ${n.arr} arrivées, ${n.dep} départs${n.ga ? `, ${n.ga} hors tableau (AG, cargo)` : ""}</small>${f.error ? `<small class="err">${esc(f.error)}</small>` : ""}`
         : `<b>Aucune liste reçue</b><small>${esc((f && f.error) || "Chargement en cours…")}</small>`}</div>
       ${unlockHtml()}
+      ${syncHtml()}
       <div class="actions">${st.demo ? '<button data-act="undemo">Quitter la démonstration</button>' : '<button data-act="refresh">Actualiser maintenant</button><button data-act="demo" class="ghost">Démonstration</button>'}</div></div>`;
     m.classList.remove("hidden");
   }
@@ -994,7 +1002,13 @@
       case "gate-add": { const g = $("gNew").value, l = $("gNewS").value; if (g.trim()) { setGate(g, l); openGatesModal(); } break; }
       case "gates": openGatesModal(); break;
       case "unlock": { const c = $("mCode").value; if (!c) break;
-        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); } else toast("Code refusé"); }).catch(() => toast("Code refusé")); break; }
+        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(c); } else toast("Code refusé"); }).catch(() => toast("Code refusé")); break; }
+      case "sync-on": { const c = $("syCode").value; if (!c.trim()) break;
+        $("syCode").value = "";
+        if (window.planAPI.unlock && !hasInternal()) window.planAPI.unlock(c).then(applyInternal).catch(() => {}); // même code : ouvre aussi les données MUA
+        syncEnable(c); break; }
+      case "sync-now": syncRound(); toast("Synchro…"); break;
+      case "sync-off": syncDisable(); break;
       case "side": document.body.classList.toggle("side-open"); break;
       case "gates-close": $("gatesModal").classList.add("hidden"); break;
       case "fullscreen": toggleFullscreen(); break;
@@ -1039,6 +1053,7 @@
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
     if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       if (e.target.id === "mCode") { onAction($("sourceModal").querySelector('[data-act="unlock"]')); return; }
+      if (e.target.id === "syCode") { onAction($("sourceModal").querySelector('[data-act="sync-on"]')); return; }
       if (e.target.id === "fmStand") { const r = st.fm ? rotById(st.fm) : null; if (r) setStandFor(r, e.target.value); return; }
       if (e.target.id === "unavReason" || e.target.id === "unavTo") { const b = $("panel").querySelector('[data-act="unav-add"]'); if (b) onAction(b); return; }
       if (e.target !== $("search")) { e.target.blur(); return; }
@@ -1062,6 +1077,115 @@
   });
   window.addEventListener("resize", () => { resize(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { st.lastTick = performance.now(); st.dirty = true; } });
+
+  // ── Synchro entre appareils (iPhone, iPad, Mac, PC) ──
+  // Saisies et table des portes chiffrées ici (AES-GCM, clé tirée du code MUA) puis gardées par le relais de la
+  // Boîte à outils (?pp=<id>, id tiré du même code) : le relais ne voit qu'un bloc illisible. Fusion élément par
+  // élément, le plus récent gagne (core.js : syncStamp / syncMerge). Envois groupés (8 s après une saisie, 30 s
+  // au moins entre deux) : le stockage du relais est gratuit mais limité, et partagé avec la Boîte à outils.
+  const SYNC_SALT = "plan-parking-lfml/synchro/v1", SYNC_ITER = 200000, SYNC_POLL = 30e3, SYNC_SOON = 8e3, SYNC_GAP = 30e3;
+  const SY = { on: false, id: "", key: null, rev: 0, remote: null, at: 0, ok: 0, err: "", busy: null, timer: null, lastPut: 0, first: false };
+  const te = (x) => new TextEncoder().encode(x);
+  const b64e = (u8) => { let x = ""; for (let i = 0; i < u8.length; i += 0x8000) x += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(x); };
+  const b64d = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
+  const canSync = () => Boolean(window.planAPI && window.planAPI.syncGet && window.crypto && crypto.subtle);
+  async function syncDerive(code) {
+    const base = await crypto.subtle.importKey("raw", te(String(code).trim()), "PBKDF2", false, ["deriveBits"]);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: te(SYNC_SALT), iterations: SYNC_ITER }, base, 512));
+    const h = new Uint8Array(await crypto.subtle.digest("SHA-256", bits.slice(32)));
+    return { id: Array.from(h, (b) => b.toString(16).padStart(2, "0")).join(""), k: b64e(bits.slice(0, 32)) };
+  }
+  async function syncUse(v) {
+    SY.key = await crypto.subtle.importKey("raw", b64d(v.k), "AES-GCM", false, ["encrypt", "decrypt"]);
+    SY.id = v.id; SY.on = true; SY.rev = 0; SY.remote = null; SY.err = "";
+    clearInterval(SY.poll); SY.poll = setInterval(() => { if (!document.hidden) syncRound(); }, SYNC_POLL);
+    return syncRound();
+  }
+  async function syncBoot() {
+    if (!canSync()) return;
+    try { const v = await window.planAPI.getSyncKey(); if (v && v.id && v.k) await syncUse(v); } catch (e) { /* pas de synchro */ }
+  }
+  async function syncEnable(code) {
+    if (!canSync()) return toast("Synchro indisponible sur cet appareil");
+    try {
+      const v = await syncDerive(code);
+      if (!(await window.planAPI.setSyncKey(v))) return toast("Clé de synchro non enregistrée");
+      SY.first = true;
+      await syncUse(v);
+    } catch (e) { toast("Synchro : " + ((e && e.message) || e)); }
+    openSourceModal();
+  }
+  async function syncDisable() {
+    clearInterval(SY.poll); clearTimeout(SY.timer);
+    Object.assign(SY, { on: false, id: "", key: null, rev: 0, remote: null, err: "" });
+    if (window.planAPI.setSyncKey) await window.planAPI.setSyncKey(null);
+    toast("Synchro arrêtée sur cet appareil (les saisies restent ici)"); openSourceModal(); renderSource();
+  }
+  function syncSoon() {
+    if (!SY.on) return;
+    clearTimeout(SY.timer);
+    SY.timer = setTimeout(() => syncRound(), Math.max(SYNC_SOON, SY.lastPut + SYNC_GAP - Date.now()));
+  }
+  async function seal(doc) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, SY.key, te(JSON.stringify(doc))));
+    return { iv: b64e(iv), ct: b64e(ct) };
+  }
+  async function unseal(r) {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64d(r.iv) }, SY.key, b64d(r.ct));
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+  function syncApply(doc) { // saisies reçues d'un autre appareil
+    st.sdoc = doc;
+    const E = sanitize(C.syncEntries(doc));
+    if (st.demo) st.realEntries = E; else st.entries = E;
+    saveLocal();
+    if (st.demo) return;
+    rebuild(); refreshPanel();
+    if (st.fm && !modalBusy()) renderFlightModal();
+  }
+  function syncRound() {
+    if (!SY.on || st.demo) return Promise.resolve();
+    if (SY.busy) { SY.again = true; return SY.busy; }
+    SY.busy = (async () => {
+      for (let tries = 0; tries < 3; tries++) {
+        const r = await window.planAPI.syncGet(SY.id);
+        if (r.status !== 200) throw new Error(r.error || "relais " + r.status);
+        if (!Number.isInteger(r.rev)) throw new Error("relais pas encore mis à jour pour la synchro (code du relais à recoller dans Cloudflare)");
+        const rev = r.rev;
+        if (rev !== SY.rev || !SY.remote) {
+          try { SY.remote = rev ? await unseal(r) : {}; } catch (e) { throw new Error("données partagées illisibles avec ce code"); }
+          SY.rev = rev; SY.at = r.at || 0;
+        }
+        if (SY.first) { SY.first = false; toast(rev ? "Synchro activée : saisies des autres appareils reçues" : "Synchro activée : premier appareil avec ce code"); }
+        const now = Date.now(), local = st.sdoc, merged = C.syncPrune(C.syncMerge(local, SY.remote), now);
+        if (!C.syncEqual(merged, local)) syncApply(merged);
+        if (C.syncEqual(merged, C.syncPrune(SY.remote, now))) return;
+        if (now - SY.lastPut < SYNC_GAP) { syncSoon(); return; }  // envoi groupé un peu plus tard
+        SY.lastPut = now;
+        const w = await window.planAPI.syncPut(SY.id, Object.assign({ base: SY.rev }, await seal(merged)));
+        if (w.status === 200 && w.ok && Number.isInteger(w.rev)) { SY.rev = w.rev; SY.remote = merged; SY.at = w.at; return; }
+        if (w.status !== 409) throw new Error(w.error || "relais " + w.status);
+        SY.lastPut = 0; // un autre appareil a écrit entre-temps : relire, fusionner, renvoyer
+      }
+    })().then(() => { SY.ok = Date.now(); SY.err = ""; }, (e) => { SY.err = String((e && e.message) || e); })
+      .finally(() => {
+        SY.busy = null; renderSource();
+        const sm = $("sourceModal"), typing = document.activeElement && sm.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+        if (!sm.classList.contains("hidden") && !typing) openSourceModal();
+        if (SY.again) { SY.again = false; syncSoon(); }
+      });
+    return SY.busy;
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && SY.on) syncRound(); });
+  function syncHtml() {
+    if (!canSync() || st.demo) return "";
+    if (!SY.on) return `<div class="src-box lock"><b>Synchro entre appareils</b><small>Partage les saisies (postes, blocs, liens, indisponibilités) et la table des portes entre iPhone, iPad, Mac et PC. Tout est chiffré avec le code MUA avant l'envoi : le relais de la Boîte à outils ne garde qu'un bloc illisible. Même code sur chaque appareil :</small>
+      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="syCode" type="password" autocomplete="current-password" placeholder="code MUA">${btn("Activer", "sync-on", {}, "prim")}</div></div>`;
+    const state = SY.err ? `<small class="err">${esc(SY.err)}</small>` : SY.ok ? `<small>Dernier échange ${esc(ago(SY.ok))}${SY.at ? ` · dernière saisie partagée ${esc(new Date(SY.at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }))} (heure de l'appareil)` : ""}</small>` : "<small>Premier échange en cours…</small>";
+    return `<div class="src-box"><b>Synchro entre appareils activée</b><small>Saisies et table des portes partagées, chiffrées. Relecture toutes les 30 s ; une saisie part dans les 30 s.</small>${state}
+      <div class="actions" style="padding-top:6px">${btn("Synchroniser maintenant", "sync-now")}${btn("Arrêter sur cet appareil", "sync-off")}</div></div>`;
+  }
 
   // ── Données internes (fiches MUA, règles par type, neutralisations, gabarits) ──
   // Appli de bureau : livrées avec l'appli. Version web (iPad / iPhone) : chiffrées, ouvertes avec le code MUA.
@@ -1162,7 +1286,7 @@
     const val = (k) => { const e = Object.entries(G).find(([g]) => gateNorm(g) === k); return e ? e[1].join(" ") : ""; };
     m.innerHTML = `<div class="sheet gates"><header><h2>Portes → postes</h2><button class="x" data-act="gates-close">✕</button></header>
       <p>Une porte <b>au contact (passerelle)</b> donne le poste : les départs de cette porte, et leur arrivée, y sont placés d'office, en pointillé « à confirmer ». Un poste saisi ou glissé prime toujours. Porte <b>bus</b> : laisser vide. Plusieurs postes possibles (ex. porte 20 → 8B 8C) : le premier libre est pris.</p>
-      <p class="small">Table gardée sur ce poste de travail uniquement (donnée interne, jamais envoyée sur GitHub). Portes ci-dessous : celles du programme reçu du site.</p>
+      <p class="small">${SY.on ? "Table partagée entre tes appareils par la synchro (chiffrée, jamais en clair sur GitHub ni sur le relais)." : "Table gardée sur cet appareil (donnée interne, jamais envoyée sur GitHub) ; « Source » → synchro pour la partager entre tes appareils."} Portes ci-dessous : celles du programme reçu du site.</p>
       <div class="gtable">${keys.map((k) => { const x = seen.get(k); return `<label><span><b>${esc(k)}</b><small>${esc(x ? x.term || "" : "")}${x ? " · " + x.n + " vol" + (x.n > 1 ? "s" : "") : " · hors programme"}</small></span><input class="tin" data-gate="${esc(k)}" value="${esc(val(k))}" placeholder="bus" maxlength="30"></label>`; }).join("")}</div>
       <div class="gadd"><input class="tin" id="gNew" placeholder="porte" maxlength="5"><input class="tin" id="gNewS" placeholder="poste(s)" maxlength="30">${btn("Ajouter", "gate-add")}</div></div>`;
     m.classList.remove("hidden");
@@ -1207,7 +1331,11 @@
   canvas.style.cursor = "grab";
   // Aides de mise au point : index.html?demo=1&t=600 (démonstration figée à 10:00 Z)
   const params = new URLSearchParams(location.search);
-  const boot = window.planAPI ? window.planAPI.getEntries().then((E) => { if (E && !st.demo) st.entries = sanitize(E); else if (E) st.realEntries = sanitize(E); }).catch(() => {}) : Promise.resolve();
+  const boot = window.planAPI ? window.planAPI.getEntries().then((E) => {
+    if (E && !st.demo) st.entries = sanitize(E); else if (E) st.realEntries = sanitize(E);
+    // saisies d'avant la synchro : datées de leur dernier enregistrement (1 = jamais : un autre appareil prime)
+    st.sdoc = E && E.sync && typeof E.sync === "object" ? E.sync : C.syncStamp({}, sanitize(E), (E && E.at) || 1);
+  }).catch(() => {}) : Promise.resolve();
   if (params.get("demo") === "1") startDemo();
   if (params.has("t")) setManual(Number(params.get("t")));
   if (params.get("view") === "board") setMode("board");
@@ -1215,6 +1343,7 @@
     if (!window.planAPI) return;
     if (window.planAPI.getInternal && !hasInternal()) window.planAPI.getInternal().then(applyInternal).catch(() => {});
     window.planAPI.onFeed(applyFeed);
+    syncBoot();
     return window.planAPI.getFeed().then((p) => { if (p) applyFeed(p); else rebuild(); });
   });
   requestAnimationFrame(frame);

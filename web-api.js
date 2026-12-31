@@ -5,8 +5,9 @@
 (function () {
   "use strict";
   if (window.planAPI) return;
-  const RELAY = "https://coa-notam.k8ggjsddnp.workers.dev/?vols=1";
-  const K = { feed: "pp-feed", entries: "pp-entries", key: "pp-key" };
+  const RELAY_BASE = "https://coa-notam.k8ggjsddnp.workers.dev/";
+  const RELAY = RELAY_BASE + "?vols=1";
+  const K = { feed: "pp-feed", entries: "pp-entries", key: "pp-key", sync: "pp-sync" };
   const get = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
   const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
 
@@ -75,6 +76,18 @@
     getEntries: () => Promise.resolve(get(K.entries)),
     saveEntries: (data) => Promise.resolve(put(K.entries, data)),
     getInternal, unlock,
+    // Synchro entre appareils : bloc chiffré par l'appli, gardé par le relais (?pp=<id>)
+    getSyncKey: () => Promise.resolve(get(K.sync)),
+    setSyncKey: (v) => Promise.resolve(v ? put(K.sync, v) : (localStorage.removeItem(K.sync), true)),
+    syncGet: (id) => syncCall(id),
+    syncPut: (id, body) => syncCall(id, body),
   };
+  async function syncCall(id, body) {
+    try {
+      const r = await fetch(RELAY_BASE + "?pp=" + encodeURIComponent(id), body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" } : { cache: "no-store" });
+      const j = await r.json().catch(() => ({}));
+      return Object.assign({ status: r.status }, j);
+    } catch (e) { return { status: 0, error: "pas de réseau" }; }
+  }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
