@@ -58,8 +58,14 @@
         <button id="zout" title="Dézoomer">−</button>
         <button id="fit" title="Ajuster à la fenêtre (double-clic)">⤢</button>
         <button id="tags" class="active" title="Étiquettes avion">Aa</button>
+        <button id="solo" data-act="solo" title="Plan seul : masque les barres pour agrandir le plan" aria-label="Plan seul">⛶</button>
       </div>
       <div class="zones" id="zones"></div>
+      <div class="solo-bar">
+        <span class="solo-clock"><b id="soloClock">--:--</b> Z</span>
+        <button class="hbtn conf hidden" id="soloConf" data-act="conflicts"></button>
+        <button class="hbtn" data-act="solo" title="Revenir à l'affichage complet">✕ Quitter</button>
+      </div>
       <div class="board hidden" id="board"></div>
       <div class="legend">
         <span><i class="c-free"></i>Libre</span>
@@ -67,6 +73,7 @@
         <span><i class="c-blk"></i>Au bloc</span>
         <span><i class="c-prk"></i>Au poste</span>
         <span><i class="c-dep"></i>Départ / repoussage</span>
+        <span><i class="c-tow"></i>Tractage</span>
         <span><i class="c-neu"></i>Neutralisé</span>
         <span><i class="c-una"></i>Indisponible</span>
       </div>

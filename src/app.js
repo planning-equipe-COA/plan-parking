@@ -10,7 +10,7 @@
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ESC[c]);
 
-  const COLORS = { arriving: "#f59e0b", block: "#22c55e", parked: "#3b82f6", departing: "#f97316" };
+  const COLORS = { arriving: "#f59e0b", block: "#22c55e", parked: "#3b82f6", departing: "#f97316", tow: "#c084fc" };
   const THEME = { bg: "#0a0f1a", apron: "#16203a", building: "#2b3856", line: "rgba(148,163,184,0.28)", label: "#64748b", stand: "#93a4bd" };
   const AREA_LABELS = [
     ["TERMINAL 1B", 1297, 324, 0, 1], ["TERMINAL 1A", 1054, 321, 0, 1], ["BLOC CENTRAL", 1038, 261, 0, 1], ["TERMINAL 2", 714, 292, 0, 1],
@@ -74,8 +74,16 @@
     drawLoad();
     st.dirty = true;
   }
+  // « Plan seul » (iPhone, iPad) : en-tête, zones et barre du temps masqués, le plan prend tout l'écran
+  const isSolo = () => document.body.classList.contains("solo");
+  function setSolo(on) {
+    document.body.classList.toggle("solo", on);
+    document.body.classList.remove("side-open");
+    $("solo").classList.toggle("active", on);
+    resize();
+  }
   function fit() {
-    const w = FIT.x1 - FIT.x0, h = FIT.y1 - FIT.y0, pad = 16, top = 62; // top : bandeau des zones
+    const w = FIT.x1 - FIT.x0, h = FIT.y1 - FIT.y0, pad = 16, top = isSolo() ? pad : 62; // top : bandeau des zones
     const s = Math.min((cw - pad * 2) / w, (ch - top - pad) / h);
     st.view = { s, ox: (cw - w * s) / 2 - FIT.x0 * s, oy: top + (ch - top - pad - h * s) / 2 - FIT.y0 * s };
     st.autoFit = true; st.dirty = true;
@@ -129,7 +137,14 @@
   const expectedZone = (v) => (v.cargo ? "Fret" : v.ga ? "Aviation Générale" : v.term === "T2" ? "Terminal 2" : v.term === "T1" ? "Terminal 1" : "");
   const bestSugg = (id) => { const l = st.sugg && st.sugg.get(id); return l && l[0] ? l[0] : null; };
   // Conflits encore à venir (fin après l'heure affichée), du plus proche au plus lointain
-  const openConflicts = () => [...(st.conflicts || new Map()).values()].filter((c) => c.it.end > st.t).sort((a, b) => a.it.start - b.it.start);
+  const openConflicts = () => [...(st.conflicts || new Map()).values()].filter((c) => (c.until === undefined ? c.it.end : c.until) > st.t).sort((a, b) => a.it.start - b.it.start);
+  // Créneau d'une rotation : celui demandé (seg), sinon celui de l'heure affichée, sinon le prochain, sinon le dernier
+  function itemOf(id, seg) {
+    const l = st.items.filter((i) => i.v.id === id);
+    if (seg !== undefined && seg !== "") return l.find((i) => (i.v.seg || 0) === Number(seg)) || null;
+    return l.find((i) => C.computePhase(i, st.t)) || l.find((i) => i.end > st.t) || l[l.length - 1] || null;
+  }
+  const towPhase = (it, ph) => (ph.phase === "departing" && it.towTo) || (ph.phase === "arriving" && it.towFrom);
   const conflictStands = () => new Set(openConflicts().map((c) => c.it.parking));
   const activeAt = (t) => {
     const out = [];
@@ -247,7 +262,8 @@
     renderZones(states);
     if (st.mode === "board") {
       const act = activeAt(st.t);
-      renderKpis(act.filter((a) => a.ph.phase === "parked").length, act.filter((a) => a.ph.phase === "arriving").length, act.filter((a) => a.ph.phase === "departing").length, states);
+      const nPh = (p) => act.filter((a) => a.ph.phase === p && !towPhase(a.it, a.ph)).length;
+      renderKpis(nPh("parked"), nPh("arriving"), nPh("departing"), states);
       renderBoard(states);
       $("clock").textContent = C.fmtTime(st.t);
       if (document.activeElement !== $("slider")) $("slider").value = String(Math.round(st.t));
@@ -262,20 +278,21 @@
     const occ = new Map();
     for (const a of act) {
       const jb = a.ph.phase === "parked" && a.ph.sinceBlock < C.BLOCK_FLASH_MIN;
-      occ.set(a.it.parking, a.ph.phase === "parked" ? (jb ? COLORS.block : COLORS.parked) : COLORS[a.ph.phase]);
+      occ.set(a.it.parking, a.ph.phase === "parked" ? (jb ? COLORS.block : COLORS.parked) : towPhase(a.it, a.ph) ? COLORS.tow : COLORS[a.ph.phase]);
     }
     drawStands(occ, states);
+    drawTows();
 
     const drawn = [], off = [];
     let nPark = 0, nArr = 0, nDep = 0;
     const pulse = (now % 1300) / 1300;
     for (const a of act) {
       const it = a.it, ph = a.ph, f = it.v;
-      if (ph.phase === "parked") nPark++; else if (ph.phase === "arriving") nArr++; else nDep++;
+      if (ph.phase === "parked") nPark++; else if (towPhase(it, ph)) { /* tractage : ni arrivée ni départ */ } else if (ph.phase === "arriving") nArr++; else nDep++;
       const sd = STANDS[it.parking];
       if (!sd) { if (ph.phase === "parked") off.push(it); continue; }
       const dims = C.typeDims(f.type, OPS.AIRCRAFT_DIMENSIONS);
-      const mode = C.departMode(it.parking, f.type, MUA);
+      const mode = it.towTo ? "push" : C.departMode(it.parking, f.type, MUA);
       const pose = C.aircraftPose(sd, dims, ph, mode, PXM);
       const sc = toScreen(pose.cx, pose.cy);
       const justBlocked = ph.phase === "parked" && ph.sinceBlock < C.BLOCK_FLASH_MIN;
@@ -292,7 +309,7 @@
       ctx.save();
       ctx.globalAlpha = pose.alpha;
       ctx.translate(sc[0], sc[1]); ctx.rotate(pose.hdg); ctx.scale(k, k);
-      if (ph.phase === "departing" && mode === "push" && ph.p < 0.75) { // tracteur de repoussage
+      if ((ph.phase === "departing" && mode === "push" && ph.p < 0.75) || (ph.phase === "arriving" && it.towFrom)) { // tracteur de repoussage
         ctx.fillStyle = "#facc15"; ctx.strokeStyle = "#0a0f1a"; ctx.lineWidth = 0.35;
         ctx.beginPath(); ctx.rect(dims.lg / 2 + 1.2, -1.7, 5, 3.4); ctx.fill(); ctx.stroke();
       }
@@ -310,10 +327,26 @@
     st.drawn = drawn;
     if (st.tags) drawTags(drawn);
 
-    $("clock").textContent = C.fmtTime(st.t);
+    $("clock").textContent = $("soloClock").textContent = C.fmtTime(st.t);
     if (document.activeElement !== $("slider")) $("slider").value = String(Math.round(st.t));
     renderKpis(nPark, nArr, nDep, states);
     renderOffMap(off);
+  }
+  // Tractage en cours : trait pointillé entre les deux postes (le cheminement réel n'est pas connu)
+  function drawTows() {
+    for (const it of st.items) {
+      if (!it.towTo || st.t < it.end || st.t >= it.end + C.TOW_MIN) continue;
+      const a = STANDS[it.parking], b = STANDS[it.towTo]; if (!a || !b) continue;
+      const p = toScreen(a[0], a[1]), q = toScreen(b[0], b[1]), txt = compactTags() ? `${it.parking} → ${it.towTo}` : `Tractage ${it.v.immat || it.v.vol || it.v.volDep} · ${it.parking} → ${it.towTo}`;
+      ctx.save();
+      ctx.strokeStyle = COLORS.tow; ctx.lineWidth = 2; ctx.setLineDash([7, 6]);
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const w = ctx.measureText(txt).width + 14, x = p[0] + (q[0] - p[0]) * 0.65, y = p[1] + (q[1] - p[1]) * 0.65; // plus près de l'arrivée : l'étiquette de l'avion reste lisible
+      ctx.fillStyle = "rgba(10,15,26,0.92)"; roundRect(x - w / 2, y - 10, w, 20, 6); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#e9d5ff"; ctx.fillText(txt, x, y + 0.5);
+      ctx.restore();
+    }
   }
   function renderKpis(nPark, nArr, nDep, states) {
     let nFree = 0; for (const x of states.values()) if (x.state === "free") nFree++;
@@ -336,8 +369,10 @@
     const f = x.it ? x.it.v : null, nx = x.next;
     const who = f ? [f.type, f.immat].filter((v) => String(v || "").trim()).join(" · ") || "Type ?" : "";
     const nextTxt = nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${nx.v.type || "?"} ${nx.v.immat || ""})` : "aucune arrivée prévue ensuite";
+    if (x.it && towPhase(x.it, x.ph)) return { l2: f.type || "Type ?", l3: "TRACT", tip: `Poste ${id} : tractage en cours ${x.it.towTo ? "vers le " + x.it.towTo : "depuis le " + x.it.towFrom}, ${who}` };
     switch (x.state) {
-      case "occupied": return x.it.sp.openEnd ? { l2: f.type || "Type ?", l3: "?", tip: `Poste ${id} occupé : ${who}, départ non connu` }
+      case "occupied": return x.it.towTo ? { l2: "→ " + x.it.towTo, l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, tracté vers le ${x.it.towTo} à ${hhmm(x.until)}` }
+        : x.it.sp.openEnd ? { l2: f.type || "Type ?", l3: "?", tip: `Poste ${id} occupé : ${who}, départ non connu` }
         : { l2: f.type || "Type ?", l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, jusqu'à ${hhmm(x.until)}` };
       case "arriving": return { l2: f.type || "Type ?", l3: "ARR", tip: `Poste ${id} : arrivée en cours, ${who}` };
       case "departing": return { l2: f.type || "Type ?", l3: C.departMode(id, f.type, MUA) === "push" ? "PUSH" : "DÉP", tip: `Poste ${id} : départ en cours, ${who}` };
@@ -367,8 +402,8 @@
       for (const id of z.ids) {
         const x = states.get(id), ti = tileInfo(id, x);
         const guess = x.it && x.it.v.standFrom === "porte", cf = cs.has(id);
-        const drag = x.it && x.state === "occupied" ? ` draggable="true" data-drag="${esc(x.it.v.id)}"` : "";
-        html += `<button class="tile s-${x.state}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${cf ? " conf" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((cf ? "⚠ Conflit à revoir sur ce poste. " : "") + (guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
+        const drag = x.it && x.state === "occupied" ? ` draggable="true" data-drag="${esc(x.it.v.id)}" data-seg="${x.it.v.seg || 0}"` : "";
+        html += `<button class="tile s-${x.state}${x.it && towPhase(x.it, x.ph) ? " tow" : ""}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${cf ? " conf" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((cf ? "⚠ Conflit à revoir sur ce poste. " : "") + (guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
       }
       html += "</div></section>";
     }
@@ -391,6 +426,7 @@
     g.style.zoom = String(Math.floor(lo * 100) / 100);
   }
   function setMode(mode) {
+    if (mode === "board" && isSolo()) setSolo(false);
     st.mode = mode;
     for (const b of $("views").children) b.classList.toggle("active", b.dataset.view === mode);
     $("board").classList.toggle("hidden", mode !== "board");
@@ -412,17 +448,19 @@
     st.autoFit = false; st.dirty = true;
   }
 
+  // Plan seul, vue d'ensemble : étiquette réduite à l'immatriculation (sinon le vol), complète dès qu'on zoome
+  const compactTags = () => isSolo() && st.view.s < 0.8;
   function drawTags(drawn) {
     const placed = drawn.map((d) => ({ x: d.x - d.r * 0.7, y: d.y - d.r * 0.7, w: d.r * 1.4, h: d.r * 1.4 }));
     const hit = (r) => placed.some((q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y);
     const prio = (d) => ((st.sel && st.sel.id === d.it.v.id) || (st.hover && st.hover.id === d.it.v.id)) ? 0 : (d.ph.phase === "parked" && !d.justBlocked ? 2 : 1);
     ctx.save(); ctx.textBaseline = "middle"; ctx.textAlign = "left";
     for (const d of drawn.slice().sort((a, b) => prio(a) - prio(b))) {
-      const f = d.it.v, forced = prio(d) === 0;
-      const head = d.ph.phase === "arriving" ? "ARR" : d.ph.phase === "departing" ? (d.mode === "push" ? "PUSH" : "DEP") : (d.justBlocked ? "BLOC" : "");
-      const l1 = [String(f.type || "").trim() || "Type ?", String(f.immat || "").trim()].filter(Boolean).join("  ");
+      const f = d.it.v, forced = prio(d) === 0, mini = compactTags() && !forced;
+      const head = mini ? "" : towPhase(d.it, d.ph) ? "TRACT" : d.ph.phase === "arriving" ? "ARR" : d.ph.phase === "departing" ? (d.mode === "push" ? "PUSH" : "DEP") : (d.justBlocked ? "BLOC" : "");
+      const l1 = mini ? String(f.immat || f.vol || f.volDep || f.type || "?").trim() : [String(f.type || "").trim() || "Type ?", String(f.immat || "").trim()].filter(Boolean).join("  ");
       const o = String(f.origin || "").trim(), de = String(f.dest || "").trim();
-      const l2 = (o || de) ? `${o || "?"} → ${de || "?"}` : "";
+      const l2 = !mini && (o || de) ? `${o || "?"} → ${de || "?"}` : "";
       ctx.font = "600 11px Inter, system-ui, sans-serif";
       const wh = head ? ctx.measureText(head).width + 10 : 0;
       const w1 = ctx.measureText(l1).width + wh;
@@ -477,6 +515,36 @@
   }
   const rotKeys = (r) => [r.arr && r.arr.key, r.dep && r.dep.key].filter(Boolean);
   const setRot = (r, field, val) => { for (const k of rotKeys(r)) setField(k, field, val); };
+  // Poste n° seg de la rotation (0 = premier, sinon après le n-ième tractage appliqué) ; les tractages suivent le poste
+  function setStand(r, id, seg) {
+    const tows = C.towsOf(r, st.entries), n = Number(seg) || 0;
+    if (n) {
+      const sp = C.rotationSpan(r, st.entries, nowMs()), g = sp && C.rotationSegments(r, st.entries, sp, C.rotationView(r, st.entries, OPS.AIRCRAFT_DIMENSIONS).stand).segs[n];
+      const x = g && tows.find((w) => w.t === g.startMs - C.TOW_MIN * MIN); if (!x) return;
+      x.stand = id;
+    } else setRot(r, "stand", id);
+    setTows(r, tows);
+  }
+  const setTows = (r, list) => setRot(r, "tows", list.length ? list.slice().sort((a, b) => a.t - b.t) : null);
+  // Tractage à l'instant ms vers le poste raw ; « à confirmer » (porte) devient saisi. false si refusé.
+  function addTow(r, ms, raw) {
+    const id = String(raw || "").trim().toUpperCase(), E = st.entries;
+    if (!id) return toast("Indique le poste d'arrivée du tractage"), false;
+    if (!ALL_STANDS.includes(id)) return toast(`Poste ${id} inconnu`), false;
+    const stand = C.rotationView(r, E, OPS.AIRCRAFT_DIMENSIONS).stand || (itemOf(r.id) || {}).parking;
+    if (!stand) return toast("Place d'abord l'avion sur un poste"), false;
+    const list = C.towsOf(r, E).concat({ t: ms, stand: id }).sort((a, b) => a.t - b.t);
+    const keys = rotKeys(r), flights = Object.assign({}, E.flights);
+    for (const k of keys) flights[k] = Object.assign({}, flights[k], { stand, tows: list });
+    const E2 = Object.assign({}, E, { flights }), sp = C.rotationSpan(r, E2, nowMs());
+    if (!sp) return toast("Vol annulé : pas de tractage possible"), false;
+    const plan = C.rotationSegments(r, E2, sp, stand), bad = plan.bad.find((b) => b.t === ms) || plan.bad[0];
+    if (bad) return toast("Refusé : " + bad.msg), false;
+    if (plan.segs.some((g, i) => i && g.stand === g.from)) return toast(`L'avion est déjà au ${id}`), false;
+    setRot(r, "stand", stand); setTows(r, list); commit();
+    toast(`Tractage vers le ${id} à ${C.zTime(ms)} Z`);
+    return true;
+  }
   const rotById = (id) => st.rots.find((r) => r.id === id) || null;
   const roundMin = (ms) => Math.round(ms / MIN) * MIN;
   // Les saisies de plus de 3 jours sont oubliées (clé = sens|vol|heure locale du programme)
@@ -513,6 +581,8 @@
     for (const [a, d] of Object.entries(E.links)) if (a === aKey || d === dKey) delete E.links[a];
     delete E.unlinks[aKey + ">" + dKey];
     E.links[aKey] = dKey;
+    if (!fEntry(dKey).stand && fEntry(aKey).stand) setField(dKey, "tows", fEntry(aKey).tows);
+    else if (!fEntry(aKey).stand && fEntry(dKey).stand) setField(aKey, "tows", fEntry(dKey).tows);
     for (const f of ["stand", "type", "reg"]) { // le poste et l'avion saisis d'un côté valent pour la rotation
       const va = fEntry(aKey)[f], vd = fEntry(dKey)[f];
       if (va && !vd) setField(dKey, f, va); else if (vd && !va) setField(aKey, f, vd);
@@ -522,6 +592,7 @@
     const E = st.entries;
     if (E.links[r.arr.key] === r.dep.key) delete E.links[r.arr.key];
     else E.unlinks[r.arr.key + ">" + r.dep.key] = 1;
+    setField(r.dep.key, "tows", null);
     setField(r.dep.key, "stand", null); // le départ repart « à placer »
   }
   function addUnav(stand, reason, toText) {
@@ -559,7 +630,7 @@
     return [f.immat, f.vol, f.volDep, f.type, f.origin, f.dest, f.cie, f.stand].some((x) => String(x || "").toUpperCase().replace(/\s+/g, "").includes(q.replace(/\s+/g, "")));
   }
   function standChip(f) {
-    const c = st.conflicts && st.conflicts.get(f.id);
+    const c = st.conflicts && st.conflicts.get(f.segKey || f.id);
     if (f.stand) return `<span class="row-stand${f.standFrom ? " guess" : ""}${c ? " bad" : ""}" title="${esc(c ? "⚠ " + c.msg : f.standFrom ? `D'après la porte ${f.porte} (à confirmer)` : "")}">${esc(f.stand)}${c ? " ⚠" : ""}</span>`;
     const b = bestSugg(f.id);
     return b ? `<span class="row-stand sugg" title="Proposé : ${esc(b.id)}${b.why.length ? " (" + esc(b.why.join(", ")) + ")" : ""}">${esc(b.id)} ?</span>` : '<span class="row-stand todo">à placer</span>';
@@ -570,6 +641,7 @@
     $("todoN").textContent = n ? String(n) : "";
     $("confN").textContent = k ? String(k) : "";
     const b = $("confBtn"); b.classList.toggle("hidden", !k); b.textContent = `⚠ ${k}`;
+    $("soloConf").classList.toggle("hidden", !k); $("soloConf").textContent = `⚠ ${k}`;
     b.title = k ? `${k} conflit${k > 1 ? "s" : ""} de poste à revoir` : "";
   }
   function renderList() {
@@ -586,7 +658,7 @@
       el.innerHTML = list.length ? '<div class="list-tip">Vols placés sur un poste qui pose problème (à partir de l\'heure affichée). Clic : ouvrir le vol et choisir un autre poste.</div>' + list.map((c) => {
         const f = c.it.v, t = f.r.arr ? c.it.start : c.it.end;
         return `<button class="row conf${selId === f.id ? " sel" : ""}" data-flight="${esc(f.id)}" data-time="${Math.max(0, Math.round(c.it.start))}">` +
-          `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" ? c.msg : "Poste " + c.msg)}</small></span>` +
+          `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg)}</small></span>` +
           `<span class="row-stand bad">${esc(c.it.parking)}</span></button>`;
       }).join("") : `<div class="list-empty">${q ? "Aucun conflit ne correspond." : "Aucun conflit de poste à venir."}</div>`;
       return;
@@ -604,12 +676,12 @@
       const nSugg = todo ? st.unplaced.filter((it) => bestSugg(it.v.id)).length : 0;
       el.innerHTML = (todo ? `<div class="list-tip">Vols sans poste. Poste proposé en pointillé (libre, compatible, porte / zone / habitudes) : ✓ pour le valider, ou clic pour choisir.${nSugg ? `<br>${btn(`Placer les ${nSugg} vols proposés`, "sugg-all", {}, "prim")}` : ""}</div>` : "") + mv.map((m, i) => {
         const f = m.it.v, past = m.t < st.t, soon = !past && m.t - st.t <= 15;
-        const leg = m.kind === "arr" ? f.r.arr : f.r.dep;
-        const route = m.kind === "arr" ? `de ${esc(f.origin || "?")}` : `vers ${esc(f.dest || "?")}`;
-        const blk = fEntry(leg && leg.key).block ? '<i class="blk-ok" title="Bloc saisi">●</i>' : "";
+        const tow = m.kind === "tow", leg = m.kind === "arr" || (tow && f.r.arr) ? f.r.arr : f.r.dep;
+        const route = tow ? `${esc(m.it.parking)} → ${esc(m.it.towTo)}` : m.kind === "arr" ? `de ${esc(f.origin || "?")}` : `vers ${esc(f.dest || "?")}`;
+        const blk = !tow && fEntry(leg && leg.key).block ? '<i class="blk-ok" title="Bloc saisi">●</i>' : "";
         return (i === nextIdx ? '<div class="now-line"><span>maintenant</span></div>' : "") + (todo && !f.stand && bestSugg(f.id) ? '<div class="rwrap">' : "") +
-          `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" draggable="true" data-drag="${esc(f.id)}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
-          `<span class="row-time">${C.fmtTime(m.t)}${blk}</span><span class="row-kind">${m.kind === "arr" ? "ARR" : "DEP"}</span>` +
+          `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" draggable="true" data-drag="${esc(f.id)}" data-seg="${f.seg || 0}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
+          `<span class="row-time">${C.fmtTime(m.t)}${blk}</span><span class="row-kind">${tow ? "TRAC" : m.kind === "arr" ? "ARR" : "DEP"}</span>` +
           `<span class="row-main"><b>${esc(leg ? leg.n : "—")}</b><small>${esc(f.type || f.model || "type ?")} · ${esc(f.immat || "—")} · ${route}</small></span>` +
           standChip(f) + "</button>" + (todo && !f.stand && bestSugg(f.id) ? `<button class="sugg-ok" data-act="sugg-ok" data-id="${esc(f.id)}" title="Placer au ${esc(bestSugg(f.id).id)}">✓</button></div>` : "");
       }).join("") + (nextIdx === mv.length ? '<div class="now-line"><span>maintenant</span></div>' : "");
@@ -644,22 +716,23 @@
     const nx = x && x.next;
     return `<div class="state free">Libre à ${C.fmtTime(st.t)} Z${nx ? ` · jusqu'à ${C.fmtTime(nx.start)} (${esc(nx.v.vol || nx.v.volDep)} ${esc(nx.v.type || "")})` : ""}</div>`;
   }
-  const conflictCtx = (exceptId) => ({ items: st.items, unavSlots: st.unavSlots, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS, exceptId });
+  const conflictCtx = (exceptId, own) => ({ own, items: st.items, unavSlots: st.unavSlots, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS, exceptId });
   // Actions rapides du poste : blocs, placer un vol, indisponibilité
   function standActionsHtml(id, x) {
     let h = '<div class="acts">';
     if (x && x.it) {
       const r = x.it.v.r;
-      if (r.arr && !fEntry(r.arr.key).block) h += btn(`Bloc arrivée ${r.arr.n} maintenant`, "blk-now", { key: r.arr.key }, x.state === "arriving" ? "prim" : "");
-      if (r.dep && !fEntry(r.dep.key).block) h += btn(`Bloc départ ${r.dep.n} maintenant`, "blk-now", { key: r.dep.key }, x.state !== "arriving" ? "prim" : "");
-      if (!r.dep && r.arr && !fEntry(r.arr.key).out) h += btn("Poste libéré maintenant", "out-now", { key: r.arr.key }, "prim");
-      h += btn("Ouvrir le vol", "open", { id: r.id });
-    } else if (x && x.next && x.next.v.r.arr && !fEntry(x.next.v.r.arr.key).block && x.next.start - st.t < 90) {
+      if (x.it.towTo) { if (x.state === "occupied") h += btn(`Tractage vers le ${x.it.towTo} maintenant`, "tow-now", { id: r.id, seg: x.it.v.seg }, "prim"); }
+      if (r.arr && !x.it.towFrom && !fEntry(r.arr.key).block) h += btn(`Bloc arrivée ${r.arr.n} maintenant`, "blk-now", { key: r.arr.key }, x.state === "arriving" ? "prim" : "");
+      if (r.dep && !x.it.towTo && !fEntry(r.dep.key).block) h += btn(`Bloc départ ${r.dep.n} maintenant`, "blk-now", { key: r.dep.key }, x.state !== "arriving" ? "prim" : "");
+      if (!r.dep && r.arr && !x.it.towTo && !fEntry(r.arr.key).out) h += btn("Poste libéré maintenant", "out-now", { key: r.arr.key }, "prim");
+      h += btn(x.it.towTo ? "Ouvrir le vol" : "Ouvrir le vol (blocs, tractage…)", "open", { id: r.id });
+    } else if (x && x.next && x.next.v.r.arr && !x.next.towFrom && !fEntry(x.next.v.r.arr.key).block && x.next.start - st.t < 90) {
       h += btn(`Bloc arrivée ${x.next.v.r.arr.n} maintenant`, "blk-now", { key: x.next.v.r.arr.key }, "prim");
     }
     if (x && x.state === "free") {
-      const ctx = conflictCtx();
-      const cands = st.unplaced.filter((it) => it.end > st.t && it.start < st.t + 240 && C.compatibleStands(it.v.type, OPS, [id]).length && !C.standConflict(id, it.v.type, it.start, it.end, ctx))
+      const ctx = (it) => conflictCtx(undefined, it.sp);
+      const cands = st.unplaced.filter((it) => it.end > st.t && it.start < st.t + 240 && C.compatibleStands(it.v.type, OPS, [id]).length && !C.standConflict(id, it.v.type, it.start, it.end, ctx(it)))
         .sort((a, b) => Math.abs(a.start - st.t) - Math.abs(b.start - st.t)).slice(0, 6);
       if (cands.length) h += '<p class="acts-lbl">Placer ici</p>' + cands.map((it) =>
         `<button class="btn place" data-act="place" data-id="${esc(it.v.id)}" data-stand="${esc(id)}"><b>${fmtDayMin(it.start)}</b> ${esc(it.v.vol || it.v.volDep)} <small>${esc(it.v.type || it.v.model || "type ?")}</small></button>`).join("");
@@ -678,14 +751,14 @@
     const rules = C.typesAllowedOnStand(id, OPS.RULES_BY_TYPE);
     const modeLbl = { push: "Repoussage", auto: "Autonome", mixte: "Mixte (selon le type)" };
     let h = `<header><div><h2>Poste ${esc(id)}</h2><p>${esc((m && m.zone) || GROUP_OF[id] || "")}</p></div><button class="x" data-close>✕</button></header><div class="panel-body">`;
-    h += occ.length ? occ.map((a) => `<button class="state busy" data-flight="${esc(a.it.v.id)}">${a.ph.phase === "arriving" ? "Arrivée en cours" : a.ph.phase === "departing" ? "Départ en cours" : "Occupé"} · ${esc(a.it.v.vol || a.it.v.volDep)} · ${esc(a.it.v.type || "?")} ${esc(a.it.v.immat || "")}</button>`).join("")
+    h += occ.length ? occ.map((a) => `<button class="state busy" data-flight="${esc(a.it.v.id)}">${towPhase(a.it, a.ph) ? (a.it.towTo ? "Tractage vers le " + esc(a.it.towTo) : "Tractage depuis le " + esc(a.it.towFrom)) : a.ph.phase === "arriving" ? "Arrivée en cours" : a.ph.phase === "departing" ? "Départ en cours" : "Occupé"} · ${esc(a.it.v.vol || a.it.v.volDep)} · ${esc(a.it.v.type || "?")} ${esc(a.it.v.immat || "")}</button>`).join("")
       : standStateHtml(id, x);
     h += standActionsHtml(id, x);
     if (st.mode === "board" && STANDS[id]) h += `<button class="toplan" data-act="toplan" data-id="${esc(id)}">Voir sur le plan</button>`;
     if (!STANDS[id]) h += '<p class="note">Poste non représenté sur la carte AD 2 LFML.</p>';
     if (today.length) {
       h += `<h3>Programme du ${esc(dayLabel(st.day).toLowerCase())}</h3>` + today.map((it) =>
-        `<button class="slot" data-flight="${esc(it.v.id)}"><span>${fmtDayMin(it.start)} → ${it.sp.openEnd ? "?" : fmtDayMin(it.end)}</span><b>${esc(it.v.vol || it.v.volDep)}</b><small>${esc(it.v.type || "")}</small></button>`).join("");
+        `<button class="slot" data-flight="${esc(it.v.id)}"><span>${fmtDayMin(it.start)} → ${it.sp.openEnd ? "?" : fmtDayMin(it.end)}</span><b>${esc(it.v.vol || it.v.volDep)}</b><small>${esc(it.towTo ? "puis " + it.towTo : it.towFrom ? "du " + it.towFrom : it.v.type || "")}</small></button>`).join("");
     }
     if (dims) h += kv("Gabarit max", `envergure ${dims.ws} m${dims.lg ? " · longueur " + dims.lg + " m" : ""}`);
     if (m) {
@@ -705,7 +778,7 @@
     if (sel && sel.kind === "flight") {
       st.sel = sel; st.listKey = ""; st.dirty = true;
       openFlightModal(sel.id);
-      if (opts && opts.focus && st.mode === "plan") { const it = st.items.find((i) => i.v.id === sel.id); if (it) focusStand(it.parking); }
+      if (opts && opts.focus && st.mode === "plan") { const it = itemOf(sel.id, opts.seg); if (it) focusStand(it.parking); }
       return;
     }
     st.sel = sel; st.listKey = ""; st.dirty = true;
@@ -767,10 +840,45 @@
     const first = expectedZone(v);
     return ZONES.slice().sort((a, b) => (b.name === first) - (a.name === first));
   }
+  // ── Tractages ──
+  // Postes libres et compatibles de l'heure du tractage jusqu'au départ (champ « heure » vide : maintenant)
+  function towTime(r, sp) {
+    const t = String(st.twT || "").trim();
+    return t ? C.zToMs(t, sp ? sp.startMs + Math.min(sp.endMs - sp.startMs, 12 * 3600e3) / 2 : nowMs()) : roundMin(nowMs());
+  }
+  function towPicksHtml(r, v, sp) {
+    const ms = towTime(r, sp);
+    if (ms == null) return '<p class="warn">Heure invalide : HH:MM ou HHMM, en Z</p>';
+    if (ms <= sp.startMs || (!sp.openEnd && ms + C.TOW_MIN * MIN >= sp.endMs)) return `<p class="hint">${st.twT ? "Heure hors de l'escale" : "L'avion n'est pas au poste maintenant : indique l'heure du tractage"} (présent de ${C.zTime(sp.startMs)} à ${sp.openEnd ? "?" : C.zTime(sp.endMs)} Z).</p>`;
+    const later = C.towsOf(r, st.entries).find((x) => x.t > ms);
+    const start = (ms - st.dayMs) / MIN + C.TOW_MIN, end = Math.max(start + 1, ((later ? later.t : sp.openEnd ? Math.max(sp.endMs, ms + 70 * MIN) : sp.endMs) - st.dayMs) / MIN);
+    const comp = new Set(C.compatibleStands(v.type, OPS, ZONE_IDS)), ctx = conflictCtx(r.id, { openEnd: sp.openEnd && !later }), cur = towStandAt(r, v, sp, ms), rows = [];
+    for (const z of ZONES) {
+      const ok = z.parkings.filter((id) => comp.has(id) && id !== cur && !C.standConflict(id, v.type, start, end, ctx));
+      if (ok.length) rows.push(`<div class="sugg"><span>${esc(z.shortName)}</span>${ok.slice(0, 16).map((id) => `<button class="chip-btn" data-act="tow-pick" data-stand="${esc(id)}">${esc(id)}</button>`).join("")}</div>`);
+    }
+    return `<p class="hint">Tractage à ${C.zTime(ms)} Z, libres et compatibles ensuite :</p>` + (rows.join("") || '<p class="warn">Aucun poste libre et compatible sur ce créneau.</p>');
+  }
+  const towStandAt = (r, v, sp, ms) => { const l = C.rotationSegments(r, st.entries, sp, v.stand).segs.filter((g) => g.startMs - C.TOW_MIN * MIN < ms); return (l[l.length - 1] || {}).stand || v.stand; };
+  function towHtml(r, v, sp) {
+    if (!v.stand || !sp) return "";
+    const plan = C.rotationSegments(r, st.entries, sp, v.stand);
+    const rows = C.towsOf(r, st.entries).map((x, i) => {
+      const g = plan.segs.find((s) => s.from && s.startMs === x.t + C.TOW_MIN * MIN), b = plan.bad.find((w) => w.t === x.t && w.stand === x.stand);
+      let why = b ? b.msg + " (ignoré)" : "";
+      if (g) {
+        const c = C.standConflict(g.stand, v.type, (g.startMs - st.dayMs) / MIN, (g.endMs - st.dayMs) / MIN, conflictCtx(r.id, { openEnd: sp.openEnd && !g.to }));
+        why = c ? `Poste ${g.stand} ${c}` : ZONE_IDS.includes(g.stand) && !C.compatibleStands(v.type, OPS, [g.stand]).length ? `${v.type || "Type inconnu"} non prévu sur le ${g.stand}` : "";
+      }
+      return `<div class="blk tow-row"><input class="tin" data-tow="${i}" value="${C.zTime(x.t)}" maxlength="5" aria-label="Heure du tractage"><span>Z</span><b>${g ? esc(g.from) + " → " : "→ "}${esc(x.stand)}</b>${btn("Maintenant", "tow-at", { i })}${btn("✕", "tow-del", { i }).replace("<button", '<button title="Supprimer ce tractage" aria-label="Supprimer ce tractage"')}</div>${why ? `<p class="warn">⚠ ${esc(why)}</p>` : ""}`;
+    }).join("");
+    return `<section class="fm-stand fm-tow"><h3>Tractage</h3>${rows}<div class="stand-row"><input class="tin stand-in" id="twT" value="${esc(st.twT || "")}" placeholder="heure Z" maxlength="5" title="Heure de départ du poste (Z). Vide : maintenant"><input class="tin stand-in" id="twS" list="standList" value="${esc(st.twS || "")}" placeholder="vers…" maxlength="5">${btn("Tracter", "tow-add", {}, "prim")}</div><div id="twPicks">${towPicksHtml(r, v, sp)}</div><p class="hint">Durée comptée : ${C.TOW_MIN} min. L'ancien poste est libre dès le début du tractage ; ${C.STAND_GAP} min de sécurité avant l'avion suivant.</p></section>`;
+  }
   function standPickerHtml(r, v, sp) {
-    const start = sp ? (sp.startMs - st.dayMs) / MIN : 0, end = sp ? (sp.endMs - st.dayMs) / MIN : 0;
-    const comp = new Set(C.compatibleStands(v.type, OPS, ZONE_IDS)), ctx = conflictCtx(r.id);
-    let h = `<section class="fm-stand"><h3>Poste</h3><div class="stand-row"><input class="tin stand-in" id="fmStand" list="standList" value="${esc(v.stand)}" placeholder="ex. 25B" maxlength="5">` +
+    const seg0 = sp && C.rotationSegments(r, st.entries, sp, v.stand).segs[0]; // poste d'arrivée : jusqu'au premier tractage
+    const start = sp ? (sp.startMs - st.dayMs) / MIN : 0, end = sp ? (seg0.endMs - st.dayMs) / MIN : 0;
+    const comp = new Set(C.compatibleStands(v.type, OPS, ZONE_IDS)), ctx = conflictCtx(r.id, sp && { openStart: sp.openStart, openEnd: sp.openEnd && !seg0.to });
+    let h = `<section class="fm-stand"><h3>Poste${seg0 && seg0.to ? " <small>avant tractage</small>" : ""}</h3><div class="stand-row"><input class="tin stand-in" id="fmStand" list="standList" value="${esc(v.stand)}" placeholder="ex. 25B" maxlength="5">` +
       btn("Placer", "stand-set", {}, "prim") + (v.stand ? btn("Retirer le poste", "stand-clear") : "") + "</div>";
     const best = !v.stand ? bestSugg(r.id) : null;
     if (best) h += `<div class="sugg-best"><span>Proposé : <b>${esc(best.id)}</b>${best.why.length ? ` <small>(${esc(best.why.join(", "))})</small>` : ""}</span>${btn("Placer au " + best.id, "stand-pick", { stand: best.id }, "prim")}</div>`;
@@ -787,7 +895,7 @@
         const ok = z.parkings.filter((id) => comp.has(id) && id !== v.stand && !C.standConflict(id, v.type, start, end, ctx));
         if (ok.length) groups.push([z, ok]);
       }
-      h += `<p class="hint">Libres et compatibles de ${fmtDayMin(start)} à ${sp.openEnd ? "?" : fmtDayMin(end)} Z${v.type ? "" : " (type inconnu : gabarit non vérifié)"} :</p>`;
+      h += `<p class="hint">Libres et compatibles de ${fmtDayMin(start)} à ${sp.openEnd && !seg0.to ? "?" : fmtDayMin(end)} Z${v.type ? "" : " (type inconnu : gabarit non vérifié)"} :</p>`;
       h += groups.length ? groups.slice(0, 5).map(([z, ok]) => `<div class="sugg"><span>${esc(z.shortName)}</span>${ok.slice(0, 16).map((id) => `<button class="chip-btn" data-act="stand-pick" data-stand="${esc(id)}">${esc(id)}</button>`).join("")}</div>`).join("")
         : '<p class="warn">Aucun poste libre et compatible sur ce créneau.</p>';
     }
@@ -797,21 +905,22 @@
     const m = $("flightModal"), r = rotById(st.fm);
     if (!r) { closeFlightModal(); return; }
     const E = st.entries, sp = C.rotationSpan(r, E, nowMs());
-    const shown = st.items.find((i) => i.v.id === r.id), v = shown ? shown.v : C.rotationView(r, E, OPS.AIRCRAFT_DIMENSIONS);
+    const shown = st.items.find((i) => i.v.id === r.id), v = shown && shown.v.standFrom ? shown.v : C.rotationView(r, E, OPS.AIRCRAFT_DIMENSIONS);
+    const route = sp && v.stand ? C.rotationSegments(r, E, sp, v.stand).segs.map((g) => g.stand).join(" → ") : v.stand;
     const how = r.arr && r.dep ? `Rotation reconstituée ${r.how === "manuel" ? "à la main" : "par " + r.how}` : "";
     const dims = C.typeDims(v.type, OPS.AIRCRAFT_DIMENSIONS);
     const scroll = m.querySelector(".fm-body") ? m.querySelector(".fm-body").scrollTop : 0;
-    m.innerHTML = `<div class="sheet fm"><header><div><h2>${esc([v.vol, v.volDep].filter(Boolean).join(" → "))}</h2><p>${esc([v.cie, v.type || v.model || "type ?", v.immat].filter(Boolean).join(" · "))}${v.stand ? ` · poste <b>${esc(v.stand)}</b>${v.standFrom ? " (porte " + esc(v.porte) + ", à confirmer)" : ""}` : ' · <b class="todo">à placer</b>'}</p></div><button class="x" data-act="fm-close">✕</button></header><div class="fm-body">` +
+    m.innerHTML = `<div class="sheet fm"><header><div><h2>${esc([v.vol, v.volDep].filter(Boolean).join(" → "))}</h2><p>${esc([v.cie, v.type || v.model || "type ?", v.immat].filter(Boolean).join(" · "))}${v.stand ? ` · poste <b>${esc(route)}</b>${v.standFrom ? " (porte " + esc(v.porte) + ", à confirmer)" : ""}` : ' · <b class="todo">à placer</b>'}</p></div><button class="x" data-act="fm-close">✕</button></header><div class="fm-body">` +
       `<div class="fm-legs">${legHtml(r, "A", sp)}${legHtml(r, "D", sp)}</div>` +
       (how ? `<p class="link-info">${esc(how)} ${btn("Séparer arrivée et départ", "unlink", { id: r.id })}</p>` : "") +
-      standPickerHtml(r, v, sp) +
+      standPickerHtml(r, v, sp) + towHtml(r, v, sp) +
       `<section class="fm-ac"><h3>Avion</h3><div class="ac-row"><label>Type<input class="tin" id="fmType" list="typeList" value="${esc(v.type)}" placeholder="ex. A320neo" maxlength="24"></label>` +
       `<label>Immatriculation<input class="tin" id="fmReg" value="${esc(v.immat)}" placeholder="ex. FHBNA" maxlength="10"></label></div>` +
       `<p class="hint">${v.model ? `Type lu : ${esc(v.model)} (AeroDataBox). ` : "Type non fourni par le site : à saisir pour les gabarits et neutralisations MUA. "}${dims.known ? `Envergure ${dims.ws} m · longueur ${dims.lg} m.` : "Dimensions inconnues."}</p></section>` +
       "</div></div>";
     m.querySelector(".fm-body").scrollTop = scroll;
   }
-  function openFlightModal(id) { st.fm = id; renderFlightModal(); $("flightModal").classList.remove("hidden"); }
+  function openFlightModal(id) { st.fm = id; st.twT = ""; st.twS = ""; renderFlightModal(); $("flightModal").classList.remove("hidden"); }
   function closeFlightModal() { st.fm = null; $("flightModal").classList.add("hidden"); $("flightModal").innerHTML = ""; if (st.sel && st.sel.kind === "flight") { st.sel = null; st.listKey = ""; st.dirty = true; } }
   const modalBusy = () => document.activeElement && $("flightModal").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
 
@@ -820,7 +929,18 @@
     const id = String(raw || "").trim().toUpperCase();
     if (!id) return;
     if (!ALL_STANDS.includes(id)) return toast(`Poste ${id} inconnu`);
-    setRot(r, "stand", id); commit();
+    setStand(r, id); commit();
+  }
+  // Modifie un tractage enregistré (i = rang dans la liste) ; refuse une heure invalide
+  function towEdit(r, i, ms) {
+    const l = C.towsOf(r, st.entries); if (!l[i]) return;
+    l[i].t = ms; setTows(r, l); commit();
+  }
+  function onTowInput(r, input) {
+    const i = Number(input.dataset.tow), x = C.towsOf(r, st.entries)[i]; if (!x) return;
+    const ms = C.zToMs(input.value.trim(), x.t);
+    if (ms == null) { input.classList.add("bad"); return toast("Heure invalide : HH:MM ou HHMM, en Z"); }
+    towEdit(r, i, ms);
   }
   function onTimeInput(input) {
     const key = input.dataset.blk || input.dataset.out, field = input.dataset.blk ? "block" : "out";
@@ -965,6 +1085,7 @@
     if (pinch) { if (touches.size < 2) pinch = null; drag = null; return; }
     const d = drag; drag = null; canvas.style.cursor = "grab";
     if (!d || d.moved) return;
+    if (document.body.classList.contains("side-open")) { document.body.classList.remove("side-open"); return; } // toucher le plan referme la liste
     const r = canvas.getBoundingClientRect();
     select(pick(e.clientX - r.left, e.clientY - r.top));
   });
@@ -1050,9 +1171,27 @@
       case "place": { const x = rotById(act.dataset.id); if (x) { setRot(x, "stand", act.dataset.stand); commit(); toast(`${x.arr ? x.arr.n : x.dep.n} placé au ${act.dataset.stand}`); } break; }
       case "stand-pick": if (r) setStandFor(r, act.dataset.stand); break;
       case "stand-set": if (r) setStandFor(r, $("fmStand").value); break;
-      case "stand-clear": if (r) { setRot(r, "stand", null); setRot(r, "nogate", 1); commit(); } break;
+      case "stand-clear": if (r) { setRot(r, "tows", null); setRot(r, "stand", null); setRot(r, "nogate", 1); commit(); } break;
       case "stand-confirm": if (r) { const it = st.items.find((i) => i.v.id === r.id); if (it) { setRot(r, "stand", it.parking); commit(); } } break;
+      case "tow-add": case "tow-pick": if (r) {
+        const sp = C.rotationSpan(r, st.entries, nowMs()), ms = towTime(r, sp), to = a === "tow-pick" ? act.dataset.stand : $("twS").value;
+        if (ms == null) { toast("Heure invalide : HH:MM ou HHMM, en Z"); break; }
+        if (addTow(r, ms, to)) { st.twT = ""; st.twS = ""; renderFlightModal(); }
+      } break;
+      case "tow-at": if (r) towEdit(r, Number(act.dataset.i), roundMin(nowMs())); break;
+      case "tow-del": if (r) { const l = C.towsOf(r, st.entries); l.splice(Number(act.dataset.i), 1); setTows(r, l); commit(); } break;
+      case "tow-now": { const x = rotById(act.dataset.id), it = itemOf(act.dataset.id, act.dataset.seg); if (!x || !it) break;
+        const i = C.towsOf(x, st.entries).findIndex((w) => w.stand === it.towTo && Math.abs((w.t - st.dayMs) / MIN - it.end) < 0.01);
+        if (i >= 0) towEdit(x, i, roundMin(nowMs())); break; }
       case "gate-add": { const g = $("gNew").value, l = $("gNewS").value; if (g.trim()) { setGate(g, l); openGatesModal(); } break; }
+      case "gate-paste": {
+        const txt = $("gPaste").value, { gates, bad } = C.parseGateList(txt, ALL_STANDS), ks = Object.keys(gates);
+        if (!ks.length) { toast(txt.trim() ? "Aucune ligne comprise : écris « porte = poste »" : "Colle d'abord une liste"); break; }
+        const G = st.entries.gates || (st.entries.gates = {});
+        for (const x of Object.keys(G)) if (gates[gateNorm(x)]) delete G[x];
+        Object.assign(G, gates); commit(); openGatesModal();
+        $("gPaste").value = bad.join("\n"); // les lignes refusées restent à corriger
+        toast(`${ks.length} porte${ks.length > 1 ? "s" : ""} importée${ks.length > 1 ? "s" : ""}` + (bad.length ? ` · ${bad.length} ligne${bad.length > 1 ? "s" : ""} à corriger` : "")); break; }
       case "gates": openGatesModal(); break;
       case "unlock": { const c = $("mCode").value; if (!c) break;
         window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(c); } else toast("Code refusé"); }).catch(() => toast("Code refusé")); break; }
@@ -1069,6 +1208,7 @@
         commit(); toast(`${list.length} vols placés`); break; }
       case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
       case "sync-off": syncDisable(); break;
+      case "solo": setSolo(!isSolo()); break;
       case "side": document.body.classList.toggle("side-open"); break;
       case "gates-close": $("gatesModal").classList.add("hidden"); break;
       case "fullscreen": toggleFullscreen(); break;
@@ -1096,7 +1236,7 @@
         st.playing = false; st.t = Math.max(0, Number(fEl.dataset.time) - 1); syncTime();
       }
       document.body.classList.remove("side-open");
-      select({ kind: "flight", id: fEl.dataset.flight }, { focus: true });
+      select({ kind: "flight", id: fEl.dataset.flight }, { focus: true, seg: fEl.dataset.seg });
     }
   });
   // Saisies au clavier : heure validée à la sortie du champ ou par Entrée
@@ -1105,9 +1245,21 @@
     if (!(t instanceof HTMLInputElement)) return;
     const r = st.fm ? rotById(st.fm) : null;
     if (t.dataset.blk || t.dataset.out) onTimeInput(t);
+    else if (t.dataset.tow && r) onTowInput(r, t);
     else if (t.dataset.gate) setGate(t.dataset.gate, t.value, t);
     else if (t.id === "fmType" && r) { setRot(r, "type", t.value.trim()); commit(); }
     else if (t.id === "fmReg" && r) { setRot(r, "reg", t.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")); commit(); }
+  });
+  // Nouveau tractage : postes proposés refaits pendant la frappe (à la sortie du champ, le bouton touché serait remplacé)
+  document.addEventListener("input", (e) => {
+    const t = e.target, r = st.fm ? rotById(st.fm) : null;
+    if (t.id === "twS") st.twS = t.value;
+    else if (t.id === "twT" && r) {
+      st.twT = t.value.trim();
+      if (st.twT && C.parseTime(st.twT) === null) { $("twPicks").innerHTML = ""; return; } // heure incomplète
+      const sp = C.rotationSpan(r, st.entries, nowMs()), sh = itemOf(r.id), v = sh && sh.v.standFrom ? sh.v : C.rotationView(r, st.entries, OPS.AIRCRAFT_DIMENSIONS);
+      if (sp) $("twPicks").innerHTML = towPicksHtml(r, v, sp);
+    }
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
@@ -1115,6 +1267,7 @@
       if (e.target.id === "mCode") { onAction($("sourceModal").querySelector('[data-act="unlock"]')); return; }
       if (e.target.id === "syCode") { onAction($("sourceModal").querySelector('[data-act="sync-on"]')); return; }
       if (e.target.id === "fmStand") { const r = st.fm ? rotById(st.fm) : null; if (r) setStandFor(r, e.target.value); return; }
+      if (e.target.id === "twS") { const b = $("flightModal").querySelector('[data-act="tow-add"]'); if (b) onAction(b); return; }
       if (e.target.id === "unavReason" || e.target.id === "unavTo") { const b = $("panel").querySelector('[data-act="unav-add"]'); if (b) onAction(b); return; }
       if (e.target !== $("search")) { e.target.blur(); return; }
     }
@@ -1123,6 +1276,7 @@
       else if (!$("gatesModal").classList.contains("hidden")) $("gatesModal").classList.add("hidden");
       else if (!$("sourceModal").classList.contains("hidden")) $("sourceModal").classList.add("hidden");
       else if (st.panel) select(null);
+      else if (isSolo()) setSolo(false);
       else if (typing) e.target.blur();
       return;
     }
@@ -1264,10 +1418,10 @@
   }
 
   // ── Glisser-déposer : un vol (liste, bac « à placer », case occupée) sur un poste (case du tableau ou poste du plan) ──
-  const findItem = (id) => st.items.find((i) => i.v.id === id) || st.unplaced.find((i) => i.v.id === id) || null;
-  function dragOkStands(id) {
-    const it = findItem(id); if (!it) return new Set();
-    const ctx = conflictCtx(id);
+  const findItem = (id, seg) => itemOf(id, seg) || st.unplaced.find((i) => i.v.id === id) || null;
+  function dragOkStands(id, seg) {
+    const it = findItem(id, seg); if (!it) return new Set();
+    const ctx = conflictCtx(id, it.sp);
     return new Set(C.compatibleStands(it.v.type, OPS, ZONE_IDS).filter((p) => !C.standConflict(p, it.v.type, it.start, it.end, ctx)));
   }
   function markDrop() {
@@ -1302,7 +1456,8 @@
     const el = e.target instanceof Element ? e.target.closest("[data-drag]") : null;
     const r = el && rotById(el.dataset.drag);
     if (!r) return;
-    st.drag = { id: r.id, ok: dragOkStands(r.id) };
+    const seg = el.dataset.seg || 0;
+    st.drag = { id: r.id, seg, ok: dragOkStands(r.id, seg) };
     e.dataTransfer.setData("text/plain", r.id); e.dataTransfer.effectAllowed = "move";
     document.body.classList.add("dragging"); markDrop(); st.dirty = true;
   });
@@ -1315,18 +1470,18 @@
   document.addEventListener("drop", (e) => {
     if (!st.drag) return;
     e.preventDefault();
-    const id = dropTarget(e), r = rotById(st.drag.id), ok = st.drag.ok.has(id), it = findItem(st.drag.id);
+    const id = dropTarget(e), seg = st.drag.seg, r = rotById(st.drag.id), ok = st.drag.ok.has(id), it = findItem(st.drag.id, seg);
     endDrag();
     if (!id || !r) return;
-    const why = it ? C.standConflict(id, it.v.type, it.start, it.end, conflictCtx(r.id)) : "";
+    const why = it ? C.standConflict(id, it.v.type, it.start, it.end, conflictCtx(r.id, it.sp)) : "";
     const badType = it && ZONE_IDS.includes(id) && !C.compatibleStands(it.v.type, OPS, [id]).length;
-    setRot(r, "stand", id); commit();
+    setStand(r, id, seg); commit();
     toast(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}` + (ok ? "" : ` — ⚠ ${why || (badType ? "type non prévu sur ce poste" : "à vérifier")}`));
   });
   document.addEventListener("dragend", () => { if (st.drag) endDrag(); });
 
   // ── Table portes → postes (portes au contact : 1 porte = 1 poste) ──
-  const gateNorm = (g) => String(g || "").toUpperCase().replace(/\s+/g, "").replace(/^0+(?=\w)/, "");
+  const gateNorm = C.gateKey;
   const gateSort = (a, b) => { const na = parseInt(a, 10), nb = parseInt(b, 10); return (isNaN(na) ? 1e3 : na) - (isNaN(nb) ? 1e3 : nb) || a.localeCompare(b); };
   function setGate(g, text, input) {
     const k = gateNorm(g); if (!k) return;
@@ -1342,13 +1497,17 @@
   function openGatesModal() {
     const m = $("gatesModal"), G = st.entries.gates || {}, seen = new Map();
     for (const f of st.flights) if (f.dir === "D" && f.porte) { const k = gateNorm(f.porte), x = seen.get(k) || { n: 0, term: f.term }; x.n++; seen.set(k, x); }
-    const keys = Array.from(new Set([...seen.keys(), ...Object.keys(G).map(gateNorm)])).sort((a, b) => ((seen.get(a) || {}).term || "").localeCompare((seen.get(b) || {}).term || "") || gateSort(a, b));
+    // toutes les portes de l'aéroport par hall ; celles du site ou de la table qui n'y sont pas : « Autres »
+    const known = new Set(C.GATE_GROUPS.flatMap((z) => z.gates.map(gateNorm)));
+    const other = Array.from(new Set([...seen.keys(), ...Object.keys(G).map(gateNorm)])).filter((k) => !known.has(k)).sort(gateSort);
+    const groups = C.GATE_GROUPS.concat(other.length ? [{ name: "Autres", gates: other }] : []);
     const val = (k) => { const e = Object.entries(G).find(([g]) => gateNorm(g) === k); return e ? e[1].join(" ") : ""; };
     m.innerHTML = `<div class="sheet gates"><header><h2>Portes → postes</h2><button class="x" data-act="gates-close">✕</button></header>
       <p>Une porte <b>au contact (passerelle)</b> donne le poste : les départs de cette porte, et leur arrivée, y sont placés d'office, en pointillé « à confirmer ». Un poste saisi ou glissé prime toujours. Porte <b>bus</b> : laisser vide. Plusieurs postes possibles (ex. porte 20 → 8B 8C) : le premier libre est pris.</p>
-      <p class="small">${SY.on ? "Table partagée entre tes appareils par la synchro (chiffrée, jamais en clair sur GitHub ni sur le relais)." : "Table gardée sur cet appareil (donnée interne, jamais envoyée sur GitHub) ; « Source » → synchro pour la partager entre tes appareils."} Portes ci-dessous : celles du programme reçu du site.</p>
-      <div class="gtable">${keys.map((k) => { const x = seen.get(k); return `<label><span><b>${esc(k)}</b><small>${esc(x ? x.term || "" : "")}${x ? " · " + x.n + " vol" + (x.n > 1 ? "s" : "") : " · hors programme"}</small></span><input class="tin" data-gate="${esc(k)}" value="${esc(val(k))}" placeholder="bus" maxlength="30"></label>`; }).join("")}</div>
-      <div class="gadd"><input class="tin" id="gNew" placeholder="porte" maxlength="5"><input class="tin" id="gNewS" placeholder="poste(s)" maxlength="30">${btn("Ajouter", "gate-add")}</div></div>`;
+      <p class="small">${SY.on ? "Table partagée entre tes appareils par la synchro (chiffrée, jamais en clair sur GitHub ni sur le relais)." : "Table gardée sur cet appareil (donnée interne, jamais envoyée sur GitHub) ; « Source » → synchro pour la partager entre tes appareils."} Une porte à deux noms (5B / 28) est une seule porte : un seul poste à saisir.</p>
+      <div class="gtable">${groups.map((z) => `<h3>${esc(z.name)} <small>${z.gates.filter((g) => val(gateNorm(g))).length} / ${z.gates.length} avec poste</small></h3>` + z.gates.map((g) => { const k = gateNorm(g), x = seen.get(k); return `<label><span><b>${esc(g.replace("/", " / "))}</b><small>${x ? x.n + " vol" + (x.n > 1 ? "s" : "") + " au programme" : "aucun vol au programme"}</small></span><input class="tin" data-gate="${esc(k)}" value="${esc(val(k))}" placeholder="bus" maxlength="30" autocapitalize="characters" autocomplete="off"></label>`; }).join("")).join("")}</div>
+      <div class="gadd"><input class="tin" id="gNew" placeholder="porte" maxlength="5"><input class="tin" id="gNewS" placeholder="poste(s)" maxlength="30">${btn("Ajouter", "gate-add")}</div>
+      <div class="gpaste"><b>Coller une liste</b><small>Une porte par ligne, par exemple « 43 = 2A ». Les portes absentes de la liste ne changent pas.</small><textarea class="tin" id="gPaste" rows="4" placeholder="43 = 2A" autocapitalize="characters" autocomplete="off" spellcheck="false"></textarea>${btn("Importer la liste", "gate-paste", {}, "prim")}</div></div>`;
     m.classList.remove("hidden");
   }
 

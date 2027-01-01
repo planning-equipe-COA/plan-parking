@@ -153,7 +153,7 @@ button { cursor: pointer; }
 .sheet p { margin: 14px 16px; color: var(--muted); line-height: 1.55; }
 .sheet p b { color: var(--text); }
 .src-box { margin: 0 16px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; gap: 4px; }
-.src-box small { color: var(--muted); word-break: break-all; }
+.src-box small { color: var(--muted); overflow-wrap: anywhere; }
 .sheet .actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; }
 
 /* ── Vues Plan / Zones ── */
@@ -412,3 +412,54 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .sugg-best small { color: var(--muted); }
 .tile.conf { position: relative; box-shadow: inset 0 0 0 2px #ef4444; }
 .tile.conf::after { content: "!"; position: absolute; top: 2px; right: 4px; color: #fff; background: #ef4444; border-radius: 6px; font-size: 10px; font-weight: 800; line-height: 13px; padding: 0 4px; }
+
+/* ── Tractage ── */
+.c-tow { background: #c084fc; }
+.row.tow .row-kind { color: #c084fc; background: rgba(192,132,252,0.14); }
+.tile.tow { background: #c084fc; border-color: #c084fc; color: #1e0a33; }
+.fm-tow .tow-row { flex-wrap: wrap; margin-bottom: 6px; }
+.fm-tow .tow-row b { flex: 1; min-width: 90px; }
+
+/* Fiches plus hautes que l'écran (iPhone) : la fenêtre garde la taille de l'écran et son contenu défile */
+.modal { grid-template-rows: minmax(0, 1fr); }
+.sheet { max-height: calc(100% - 40px); overflow-y: auto; }
+.sheet.fm, .sheet.gates { overflow: hidden; }
+@media (max-width: 760px), (max-height: 500px) { .sheet { max-height: 100%; } }
+
+/* iPhone couché : chaque barre gère déjà l'encoche ; sans cela la marge était comptée deux fois (bandes vides, barre du bas
+   écrasée, liste fermée visible sur le côté). Le plan va d'un bord à l'autre. */
+@media (orientation: landscape) and (max-height: 500px) {
+  body { padding: 0; }
+  .time { height: calc(40px + env(safe-area-inset-bottom)); }
+  .round { width: 32px; height: 32px; }
+  .side { visibility: hidden; transition: transform 0.2s ease, visibility 0.2s; }
+  body.side-open .side { visibility: visible; }
+}
+.modal { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); } /* croix de fermeture sous l'heure de l'iPhone */
+.hbtn.conf { white-space: nowrap; flex-shrink: 0; }
+
+/* ── Plan seul ── */
+#solo, .solo-bar { display: none; }
+@media (max-width: 1100px), (hover: none) { #solo { display: block; } }
+body.solo .top, body.solo .time, body.solo .zones, body.solo .legend, body.solo .offmap { display: none; }
+body.solo .solo-bar { display: flex; align-items: center; gap: 8px; position: absolute; top: 8px; right: 8px; }
+.solo-bar .hbtn { height: 36px; background: rgba(16,24,39,0.92); }
+.solo-bar .hbtn.conf { background: rgba(70,22,32,0.95); }
+.solo-clock { padding: 7px 10px; border-radius: 9px; background: rgba(16,24,39,0.92); border: 1px solid var(--border); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.solo-clock b { color: var(--text); font-size: 16px; }
+@media (orientation: landscape) and (max-height: 500px) { body.solo .solo-bar { right: calc(8px + env(safe-area-inset-right)); } }
+/* La croix reste visible quand la fenêtre défile */
+.sheet > header { position: sticky; top: 0; z-index: 1; background: var(--surface); border-radius: inherit; }
+/* Portes sur iPhone : toute la fenêtre défile (le tableau seul n'avait qu'une petite bande de hauteur en paysage) */
+@media (max-width: 760px), (max-height: 500px) {
+  .sheet.gates { overflow-y: auto; }
+  .sheet.gates > * { flex-shrink: 0; }
+  .gtable { overflow: visible; }
+}
+
+.gtable h3 { grid-column: 1 / -1; margin: 12px 0 0; font-size: 12px; font-weight: 700; color: var(--accent); }
+.gtable h3 small { color: var(--muted); font-size: 11px; font-weight: 500; margin-left: 6px; }
+
+.gpaste { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 16px 16px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+.gpaste small { color: var(--muted); }
+.gpaste textarea { width: 100%; height: auto; padding: 8px 10px; font-size: 16px; line-height: 1.4; resize: vertical; }
