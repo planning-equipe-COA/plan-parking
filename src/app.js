@@ -367,15 +367,15 @@
   const tileTime = (m) => (m >= C.MINUTES_IN_DAY ? "J+1" : C.fmtTime(m));
   function tileInfo(id, x) {
     const f = x.it ? x.it.v : null, nx = x.next;
-    const who = f ? [f.type, f.immat].filter((v) => String(v || "").trim()).join(" · ") || "Type ?" : "";
-    const nextTxt = nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${nx.v.type || "?"} ${nx.v.immat || ""})` : "aucune arrivée prévue ensuite";
-    if (x.it && towPhase(x.it, x.ph)) return { l2: f.type || "Type ?", l3: "TRACT", tip: `Poste ${id} : tractage en cours ${x.it.towTo ? "vers le " + x.it.towTo : "depuis le " + x.it.towFrom}, ${who}` };
+    const who = f ? [[f.vol, f.volDep].filter(Boolean).join(" → "), f.type, f.immat].filter((v) => String(v || "").trim()).join(" · ") : "";
+    const nextTxt = nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${[flightTitle(nx.v, true), nx.v.type, nx.v.immat].filter(Boolean).join(" ")})` : "aucune arrivée prévue ensuite";
+    if (x.it && towPhase(x.it, x.ph)) return { l2: f.type || flightTitle(f, x.state === "arriving"), l3: "TRACT", tip: `Poste ${id} : tractage en cours ${x.it.towTo ? "vers le " + x.it.towTo : "depuis le " + x.it.towFrom}, ${who}` };
     switch (x.state) {
       case "occupied": return x.it.towTo ? { l2: "→ " + x.it.towTo, l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, tracté vers le ${x.it.towTo} à ${hhmm(x.until)}` }
-        : x.it.sp.openEnd ? { l2: f.type || "Type ?", l3: "?", tip: `Poste ${id} occupé : ${who}, départ non connu` }
-        : { l2: f.type || "Type ?", l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, jusqu'à ${hhmm(x.until)}` };
-      case "arriving": return { l2: f.type || "Type ?", l3: "ARR", tip: `Poste ${id} : arrivée en cours, ${who}` };
-      case "departing": return { l2: f.type || "Type ?", l3: C.departMode(id, f.type, MUA) === "push" ? "PUSH" : "DÉP", tip: `Poste ${id} : départ en cours, ${who}` };
+        : x.it.sp.openEnd ? { l2: f.type || flightTitle(f, x.state === "arriving"), l3: "?", tip: `Poste ${id} occupé : ${who}, départ non connu` }
+        : { l2: f.type || flightTitle(f, x.state === "arriving"), l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, jusqu'à ${hhmm(x.until)}` };
+      case "arriving": return { l2: f.type || flightTitle(f, x.state === "arriving"), l3: "ARR", tip: `Poste ${id} : arrivée en cours, ${who}` };
+      case "departing": return { l2: f.type || flightTitle(f, x.state === "arriving"), l3: C.departMode(id, f.type, MUA) === "push" ? "PUSH" : "DÉP", tip: `Poste ${id} : départ en cours, ${who}` };
       case "neutralized": return { l2: "par " + x.by.parking, l3: tileTime(x.until), tip: `Poste ${id} neutralisé par le ${x.by.v.type || "?"} ${x.by.v.immat || ""} au poste ${x.by.parking}, jusqu'à ${hhmm(x.until)}` };
       case "unavailable": return { l2: x.unav.reason, l3: tileTime(x.until), tip: `Poste ${id} indisponible (${x.unav.reason}${x.unav.note ? " — " + x.unav.note : ""}) jusqu'à ${hhmm(x.until)}` };
       default: return { l2: "libre", l3: nx ? C.fmtTime(nx.start) : "", soon: nx && nx.start - st.t <= 30, tip: `Poste ${id} libre, ${nextTxt}` };
@@ -448,41 +448,64 @@
     st.autoFit = false; st.dirty = true;
   }
 
-  // Plan seul, vue d'ensemble : étiquette réduite à l'immatriculation (sinon le vol), complète dès qu'on zoome
+  // Numéro affiché : celui de l'arrivée pendant l'arrivée, sinon celui du départ à venir
+  const flightTitle = (f, arriving) => String((arriving ? f.vol || f.volDep : f.volDep || f.vol) || f.immat || f.type || "?").trim();
+  // Plan seul, vue d'ensemble : étiquette réduite au poste et au vol, complète dès qu'on zoome
   const compactTags = () => isSolo() && st.view.s < 0.8;
   function drawTags(drawn) {
-    const placed = drawn.map((d) => ({ x: d.x - d.r * 0.7, y: d.y - d.r * 0.7, w: d.r * 1.4, h: d.r * 1.4 }));
-    const hit = (r) => placed.some((q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y);
+    // avions d'abord, puis étiquettes posées ; own : une étiquette peut couvrir son propre avion, pas les autres
+    const placed = drawn.map((d) => ({ own: d, x: d.x - d.r * 0.7, y: d.y - d.r * 0.7, w: d.r * 1.4, h: d.r * 1.4 }));
+    const mr = canvas.getBoundingClientRect(); // boutons et bandeaux posés sur le plan : jamais d'étiquette dessous
+    for (const el of mapEl.querySelectorAll(".map-tools, .solo-bar, .zones > .zc")) {
+      const r = el.getBoundingClientRect();
+      if (r.width) placed.push({ x: r.left - mr.left - 3, y: r.top - mr.top - 3, w: r.width + 6, h: r.height + 6 });
+    }
+    const hit = (r, d) => placed.some((q) => q.own !== d && r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y);
     const prio = (d) => ((st.sel && st.sel.id === d.it.v.id) || (st.hover && st.hover.id === d.it.v.id)) ? 0 : (d.ph.phase === "parked" && !d.justBlocked ? 2 : 1);
     ctx.save(); ctx.textBaseline = "middle"; ctx.textAlign = "left";
     for (const d of drawn.slice().sort((a, b) => prio(a) - prio(b))) {
       const f = d.it.v, forced = prio(d) === 0, mini = compactTags() && !forced;
       const head = mini ? "" : towPhase(d.it, d.ph) ? "TRACT" : d.ph.phase === "arriving" ? "ARR" : d.ph.phase === "departing" ? (d.mode === "push" ? "PUSH" : "DEP") : (d.justBlocked ? "BLOC" : "");
-      const l1 = mini ? String(f.immat || f.vol || f.volDep || f.type || "?").trim() : [String(f.type || "").trim() || "Type ?", String(f.immat || "").trim()].filter(Boolean).join("  ");
       const o = String(f.origin || "").trim(), de = String(f.dest || "").trim();
-      const l2 = !mini && (o || de) ? `${o || "?"} → ${de || "?"}` : "";
+      const title = flightTitle(f, d.ph.phase === "arriving");
+      const lines = mini ? [] : [o && de ? `${o} → ${de}` : de ? `→ ${de}` : o ? `de ${o}` : "", [f.type, f.immat].map((x) => String(x || "").trim()).filter(Boolean).join("  ")].filter(Boolean);
+      // poste (l'avion cache son numéro sur le plan), vol, puis destination et avion
+      ctx.font = "800 11px Inter, system-ui, sans-serif";
+      const ws = ctx.measureText(d.it.parking).width + 9;
       ctx.font = "600 11px Inter, system-ui, sans-serif";
-      const wh = head ? ctx.measureText(head).width + 10 : 0;
-      const w1 = ctx.measureText(l1).width + wh;
+      const wt = ctx.measureText(title).width;
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      const wh = head ? ctx.measureText(head).width + 7 : 0;
       ctx.font = "500 10px Inter, system-ui, sans-serif";
-      const w = Math.ceil(Math.max(w1, l2 ? ctx.measureText(l2).width : 0)) + 14, h = l2 ? 31 : 18, g = d.r + 5;
-      const cands = [[d.x - w / 2, d.y + g], [d.x - w / 2, d.y - g - h], [d.x + g, d.y - h / 2], [d.x - g - w, d.y - h / 2],
+      const w = Math.ceil(Math.max(ws + 5 + wt + wh, ...lines.map((l) => ctx.measureText(l).width))) + 12, h = 20 + lines.length * 12, g = d.r + 5;
+      const mid = [d.x - w / 2, d.y - h / 2];
+      const around = [[d.x - w / 2, d.y + g], [d.x - w / 2, d.y - g - h], [d.x + g, d.y - h / 2], [d.x - g - w, d.y - h / 2],
         [d.x + g * 0.7, d.y + g * 0.7], [d.x - g * 0.7 - w, d.y + g * 0.7], [d.x + g * 0.7, d.y - g * 0.7 - h], [d.x - g * 0.7 - w, d.y - g * 0.7 - h]];
+      // vue d'ensemble : avions serrés, on cherche aussi plus loin (le trait relie l'étiquette à l'avion)
+      if (d.r < 30) for (const k of [22, 44, 66]) around.push([d.x - w / 2, d.y + g + k], [d.x - w / 2, d.y - g - h - k], [d.x + g + k, d.y - h / 2], [d.x - g - w - k, d.y - h / 2],
+        [d.x + k, d.y + g + k], [d.x - w - k, d.y + g + k], [d.x + k, d.y - g - h - k], [d.x - w - k, d.y - g - h - k]);
+      if (d.x + d.r < 0 || d.y + d.r < 0 || d.x - d.r > cw || d.y - d.r > ch) continue; // avion hors de l'écran
+      const inView = (c) => c[0] >= 2 && c[1] >= 2 && c[0] + w <= cw - 2 && c[1] + h <= ch - 2;
+      const clamp = (c) => [Math.max(2, Math.min(cw - w - 2, c[0])), Math.max(2, Math.min(ch - h - 2, c[1]))];
+      // plan zoomé : étiquette sur l'avion, ramenée dans l'écran, pour qu'elle ne disparaisse jamais avec lui
+      const cands = d.r > 55 ? [clamp(mid), ...around.filter(inView)] : [...around.filter(inView), ...(st.view.s >= 0.8 || forced ? [clamp(mid), ...around.map(clamp)] : [])];
       let box = null;
-      for (const c of cands) { const r = { x: c[0], y: c[1], w, h }; if (!hit(r)) { box = r; break; } }
-      if (!box) { if (!forced) continue; box = { x: cands[0][0], y: cands[0][1], w, h }; }
+      for (const c of cands) { const r = { x: c[0], y: c[1], w, h }; if (!hit(r, d)) { box = r; break; } }
+      if (!box) { if (!forced) continue; const c = clamp(around[0]); box = { x: c[0], y: c[1], w, h }; }
       placed.push(box);
       ctx.globalAlpha = Math.max(0.3, d.alpha);
       ctx.strokeStyle = d.color; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(box.x + w / 2, box.y + h / 2); ctx.stroke();
       ctx.fillStyle = "rgba(10,15,26,0.92)"; roundRect(box.x, box.y, w, h, 6); ctx.fill();
       ctx.strokeStyle = d.color; ctx.globalAlpha *= 0.8; ctx.stroke(); ctx.globalAlpha = Math.max(0.3, d.alpha);
-      let tx = box.x + 7;
-      ctx.font = "700 9px Inter, system-ui, sans-serif";
-      if (head) { ctx.fillStyle = d.color; ctx.fillText(head, tx, box.y + (l2 ? 10 : 9.5)); tx += wh; }
-      ctx.fillStyle = "#f8fafc"; ctx.font = "600 11px Inter, system-ui, sans-serif";
-      ctx.fillText(l1, tx, box.y + (l2 ? 10 : 9.5));
-      if (l2) { ctx.fillStyle = "#94a3b8"; ctx.font = "500 10px Inter, system-ui, sans-serif"; ctx.fillText(l2, box.x + 7, box.y + 22.5); }
+      let tx = box.x + 4;
+      ctx.fillStyle = d.color; roundRect(tx, box.y + 3, ws, 14, 4); ctx.fill();
+      ctx.fillStyle = "#ffffff"; ctx.font = "800 11px Inter, system-ui, sans-serif"; ctx.fillText(d.it.parking, tx + 4.5, box.y + 10.5);
+      tx += ws + 5;
+      ctx.fillStyle = "#f8fafc"; ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.fillText(title, tx, box.y + 10.5); tx += wt + 7;
+      if (head) { ctx.fillStyle = d.color; ctx.font = "700 9px Inter, system-ui, sans-serif"; ctx.fillText(head, tx, box.y + 10.5); }
+      ctx.font = "500 10px Inter, system-ui, sans-serif"; ctx.fillStyle = "#a9b7cc";
+      lines.forEach((l, n) => ctx.fillText(l, box.x + 6, box.y + 24 + n * 12));
     }
     ctx.restore();
   }
@@ -627,7 +650,7 @@
   }
 
   function flightMatches(f, q) {
-    return [f.immat, f.vol, f.volDep, f.type, f.origin, f.dest, f.cie, f.stand].some((x) => String(x || "").toUpperCase().replace(/\s+/g, "").includes(q.replace(/\s+/g, "")));
+    return [...(f.shares || []), f.immat, f.vol, f.volDep, f.type, f.origin, f.dest, f.cie, f.stand].some((x) => String(x || "").toUpperCase().replace(/\s+/g, "").includes(q.replace(/\s+/g, "")));
   }
   function standChip(f) {
     const c = st.conflicts && st.conflicts.get(f.segKey || f.id);
@@ -817,7 +840,7 @@
   function legHtml(r, dir, sp) {
     const f = dir === "A" ? r.arr : r.dep, lbl = dir === "A" ? "Arrivée" : "Départ";
     if (!f) {
-      let h = `<section class="leg none"><h3>${lbl}</h3><p class="note">${dir === "A" ? "Pas d'arrivée associée : avion déjà là (nuit) ou arrivée hors liste." : "Pas de départ associé."}</p>`;
+      let h = `<section class="leg none"><h3>${lbl}</h3><p class="note">${dir === "A" ? Number.isFinite(r.since) ? "Avion déjà au sol, mais plusieurs arrivées de la compagnie sont possibles : choisis la bonne ci-dessous pour avoir le type et l'immatriculation." : "Pas d'arrivée associée : pas encore arrivé, ou arrivée hors liste." : "Pas de départ associé."}</p>`;
       if (dir === "D" && r.arr) {
         const out = fEntry(r.arr.key).out;
         h += `<label class="blk-lbl">Poste libéré à</label><div class="blk"><input class="tin" data-out="${esc(r.arr.key)}" value="${out ? C.zTime(out) : ""}" placeholder="--:--" maxlength="5"><span>Z</span>${btn("Maintenant", "out-now", { key: r.arr.key }, "prim")}${out ? btn("Effacer", "out-clear", { key: r.arr.key }) : ""}</div>`;
@@ -907,10 +930,10 @@
     const E = st.entries, sp = C.rotationSpan(r, E, nowMs());
     const shown = st.items.find((i) => i.v.id === r.id), v = shown && shown.v.standFrom ? shown.v : C.rotationView(r, E, OPS.AIRCRAFT_DIMENSIONS);
     const route = sp && v.stand ? C.rotationSegments(r, E, sp, v.stand).segs.map((g) => g.stand).join(" → ") : v.stand;
-    const how = r.arr && r.dep ? `Rotation reconstituée ${r.how === "manuel" ? "à la main" : "par " + r.how}` : "";
+    const how = r.arr && r.dep ? `Rotation reconstituée ${r.how === "manuel" ? "à la main" : r.how === "compagnie" ? "car c'est le seul avion de la compagnie au sol (à vérifier)" : "par " + r.how}` : "";
     const dims = C.typeDims(v.type, OPS.AIRCRAFT_DIMENSIONS);
     const scroll = m.querySelector(".fm-body") ? m.querySelector(".fm-body").scrollTop : 0;
-    m.innerHTML = `<div class="sheet fm"><header><div><h2>${esc([v.vol, v.volDep].filter(Boolean).join(" → "))}</h2><p>${esc([v.cie, v.type || v.model || "type ?", v.immat].filter(Boolean).join(" · "))}${v.stand ? ` · poste <b>${esc(route)}</b>${v.standFrom ? " (porte " + esc(v.porte) + ", à confirmer)" : ""}` : ' · <b class="todo">à placer</b>'}</p></div><button class="x" data-act="fm-close">✕</button></header><div class="fm-body">` +
+    m.innerHTML = `<div class="sheet fm"><header><div><h2>${esc([v.vol, v.volDep].filter(Boolean).join(" → "))}</h2><p>${v.shares.length ? `aussi ${esc(v.shares.join(", "))} (partage de code) · ` : ""}${esc([v.cie, v.type || v.model || "type ?", v.immat].filter(Boolean).join(" · "))}${v.stand ? ` · poste <b>${esc(route)}</b>${v.standFrom ? " (porte " + esc(v.porte) + ", à confirmer)" : ""}` : ' · <b class="todo">à placer</b>'}</p></div><button class="x" data-act="fm-close">✕</button></header><div class="fm-body">` +
       `<div class="fm-legs">${legHtml(r, "A", sp)}${legHtml(r, "D", sp)}</div>` +
       (how ? `<p class="link-info">${esc(how)} ${btn("Séparer arrivée et départ", "unlink", { id: r.id })}</p>` : "") +
       standPickerHtml(r, v, sp) + towHtml(r, v, sp) +
