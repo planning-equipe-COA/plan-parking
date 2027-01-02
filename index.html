@@ -33,6 +33,8 @@
     <div class="grow"></div>
     <div class="kpis" id="kpis"></div>
     <button class="hbtn conf hidden" id="confBtn" data-act="conflicts"></button>
+    <button class="hbtn" data-act="releve" title="Relève (R) : vols sans poste, conflits, retards et postes qui se libèrent dans les heures qui viennent ; impression et export">Relève</button>
+    <button class="hbtn bell" id="alertBtn" data-act="alerts" aria-label="Alertes">🔔</button>
     <button class="hbtn" data-act="gates" title="Table portes → postes : place d'office les vols des portes au contact">Portes</button>
     <button class="hbtn" id="fsBtn" data-act="fullscreen" title="Plein écran (F)">⛶</button>
     <button class="source" id="sourceBtn" title="Source des vols : site de l'aéroport Marseille Provence"><span class="dot" id="sourceDot"></span><span id="sourceText">Chargement des vols…</span></button>
@@ -109,6 +111,8 @@
   <div class="modal hidden" id="sourceModal" role="dialog" aria-modal="true"></div>
   <div class="modal hidden" id="flightModal" role="dialog" aria-modal="true"></div>
   <div class="modal hidden" id="gatesModal" role="dialog" aria-modal="true"></div>
+  <div class="modal hidden" id="releveModal" role="dialog" aria-modal="true"></div>
+  <div id="printArea" aria-hidden="true"></div>
   <div class="toast hidden" id="toast" role="status"></div>
   <div class="rotate" id="rotate">
     <div class="rot-phone" aria-hidden="true"></div>

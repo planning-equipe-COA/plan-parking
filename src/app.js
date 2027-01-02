@@ -161,6 +161,7 @@
     st.items = r.items; st.unplaced = r.unplaced;
     st.conflicts = C.findConflicts(st.items, cctx, OPS, ZONE_IDS);
     st.sugg = C.planSuggestions(st.unplaced, st.items, cctx, OPS, ZONE_IDS, suggestOpts());
+    checkAlerts(); refreshReleve();
     st.lastRebuild = Date.now();
     st.listKey = ""; st.boardKey = ""; st.zonesKey = ""; st.dirty = true;
     drawLoad(); renderDays(); renderEmpty(); renderTabs();
@@ -447,7 +448,7 @@
     $("clock").textContent = $("soloClock").textContent = C.fmtTime(st.t);
     if (document.activeElement !== $("slider")) $("slider").value = String(Math.round(st.t));
     renderKpis(nPark, nArr, nDep, states);
-    renderOffMap(off);
+    renderOffMap(off, states);
   }
   // Tractage en cours : trait pointillé entre les deux postes (le cheminement réel n'est pas connu)
   function drawTows() {
@@ -756,14 +757,26 @@
 
   // ── Panneaux latéraux ──
   let _offKey = "";
-  function renderOffMap(list) {
-    const key = list.map((it) => it.parking + ":" + it.v.id).join("|");
+  // Encart « hors carte » : postes suivis sans position sur la carte AIP (zone Ouest 90-93, hangars HC4 et HP5, 53B).
+  // Toujours affiché sur le plan (grand écran) ; état du poste, clic = fiche du poste, cible du glisser-déposer.
+  const OFF_IDS = ZONE_IDS.filter((p) => !STANDS[p] && !/[\/._]$/.test(p)); // HC4/ HC4. HC4_ : emplacements du HC4
+  const OFF_GROUP = (p) => (/^9/.test(p) ? "Zone Ouest" : /^H/.test(p) ? "Hangars" : "Mixtes");
+  function renderOffMap(list, states) {
+    const occ = new Map();
+    for (const it of list) occ.set(it.parking.replace(/[\/._]$/, ""), it);
+    const key = OFF_IDS.map((p) => p + ":" + ((occ.get(p) || {}).v || {}).id + ":" + ((states.get(p) || {}).state || "")).join("|") + (st.drag ? "|d" : "");
     if (key === _offKey) return;
     _offKey = key;
     const el = $("offmap");
-    el.classList.toggle("hidden", !list.length);
-    el.innerHTML = list.length ? '<span class="offmap-title">Postes hors carte</span>' + list.map((it) =>
-      `<button class="chip" data-flight="${esc(it.v.id)}"><b>${esc(it.parking)}</b>${esc(it.v.type || "?")} · ${esc(it.v.immat || "")}</button>`).join("") : "";
+    el.classList.toggle("hidden", !OFF_IDS.length);
+    let g0 = "";
+    el.innerHTML = '<span class="offmap-title">Postes hors carte</span>' + OFF_IDS.map((p) => {
+      const it = occ.get(p), ss = (states.get(p) || {}).state || "free", g = OFF_GROUP(p);
+      const sep = g !== g0 ? `<span class="otile-g">${esc(g)}</span>` : ""; g0 = g;
+      const sub = it ? `${it.v.vol || it.v.volDep || ""} ${it.v.type || ""}`.trim() : ss === "free" ? "libre" : ss === "neutralized" ? "neutralisé" : ss === "unavailable" ? "indispo" : "occupé";
+      return sep + `<button class="otile s-${it ? "busy" : ss}" data-stand="${esc(p)}" title="Poste ${esc(p)} (hors carte) : ${esc(sub)}"><b>${esc(p)}</b><small>${esc(sub)}</small></button>`;
+    }).join("");
+    markDrop();
   }
 
   function flightMatches(f, q) {
@@ -798,7 +811,7 @@
       el.innerHTML = list.length ? '<div class="list-tip">Vols placés sur un poste qui pose problème (à partir de l\'heure affichée). Clic : ouvrir le vol et choisir un autre poste.</div>' + list.map((c) => {
         const f = c.it.v, t = f.r.arr ? c.it.start : c.it.end;
         return `<button class="row conf${selId === f.id ? " sel" : ""}" data-flight="${esc(f.id)}" data-time="${Math.max(0, Math.round(c.it.start))}">` +
-          `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg)}</small></span>` +
+          `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg)}${C.delayCause(c, st.entries) ? `<i class="cause"> — ${esc(C.delayCause(c, st.entries))}</i>` : ""}</small></span>` +
           `<span class="row-stand bad">${esc(c.it.parking)}</span></button>`;
       }).join("") : `<div class="list-empty">${q ? "Aucun conflit ne correspond." : "Aucun conflit de poste à venir."}</div>`;
       return;
@@ -1170,6 +1183,116 @@
     m.classList.remove("hidden");
   }
 
+  // ── Relève : les heures qui viennent en un écran (vols sans poste, conflits, retards, postes qui se libèrent) ──
+  const REL_KEY = "pp-releve-h";
+  let relH = 3;
+  try { const v = Number(localStorage.getItem(REL_KEY)); if ([2, 3, 4, 24].includes(v)) relH = v; } catch (e) { /* rien */ }
+  const zt = (m) => (m >= C.MINUTES_IN_DAY ? "J+1 " + C.fmtTime(m - C.MINUTES_IN_DAY) : m < 0 ? "J−1 " + C.fmtTime(m + C.MINUTES_IN_DAY) : C.fmtTime(m));
+  const volOf = (v) => [v.vol, v.volDep].filter(Boolean).join(" → ") || "—";
+  function releveData() {
+    const t0 = relH === 24 ? 0 : st.t, t1 = relH === 24 ? C.MINUTES_IN_DAY : st.t + relH * 60;
+    const inW = (m) => m >= t0 && m < t1;
+    const todo = st.unplaced.filter((it) => inW(it.start > 0 ? it.start : it.end)).sort((a, b) => a.start - b.start);
+    const conf = openConflicts().filter((c) => c.it.start < t1 && (c.until === undefined ? c.it.end : c.until) > t0);
+    const late = [];
+    for (const it of st.items.concat(st.unplaced)) {
+      if (it.v.seg) continue;
+      const d = C.rotationDelays(it.v.r, st.entries);
+      if (d.arr !== null && d.arr >= 15 && inW(it.start)) late.push({ it, t: it.start, leg: "arr", m: d.arr });
+      if (d.dep !== null && d.dep >= 15 && inW(it.end)) late.push({ it, t: it.end, leg: "dep", m: d.dep });
+    }
+    late.sort((a, b) => a.t - b.t);
+    const free = st.items.filter((it) => it.end < C.MINUTES_IN_DAY && inW(it.end)).sort((a, b) => a.end - b.end);
+    return { t0, t1, todo, conf, late, free };
+  }
+  function releveHtml(print) {
+    const R = releveData(), row = (t, main, sub, stand, id, cls) =>
+      `<button class="rl-row${cls ? " " + cls : ""}" data-act="rel-open" data-id="${esc(id)}"><span class="rl-t">${esc(t)}</span><span class="rl-m"><b>${esc(main)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>${stand ? `<span class="rl-s">${esc(stand)}</span>` : ""}</button>`;
+    const sec = (title, n, body, empty) => `<section class="rl-sec"><h3>${title} <em>${n}</em></h3>${n ? body : `<p class="rl-empty">${empty}</p>`}</section>`;
+    const conflictLine = (c) => [c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg, C.delayCause(c, st.entries)].filter(Boolean).join(" — cause : ");
+    const head = relH === 24 ? `Journée du ${esc(dayLabel(st.day))}` : `${zt(R.t0)} → ${zt(R.t1)} Z`;
+    return `<div class="sheet releve"><header><h2>Relève · ${head}</h2>${print ? "" : '<button class="x" data-act="close-rel">✕</button>'}</header>
+      ${print ? "" : `<div class="rl-bar"><span>Fenêtre :</span>${[2, 3, 4, 24].map((h) => `<button class="chip-btn${h === relH ? " on" : ""}" data-act="rel-h" data-h="${h}">${h === 24 ? "Journée" : h + " h"}</button>`).join("")}
+        <span class="rl-sp"></span><button class="chip-btn${alertsOn ? " on" : ""}" data-act="alerts" title="Vol sans poste à 30 min du bloc, nouveau conflit dans les 3 h (appli ouverte)">🔔 Alertes ${alertsOn ? "activées" : "désactivées"}</button><button class="chip-btn" data-act="rel-print" title="Imprimer ou enregistrer en PDF">Imprimer / PDF</button><button class="chip-btn" data-act="rel-csv" title="Tableau de la journée (Excel, Numbers)">Exporter la journée</button></div>`}
+      <div class="rl-body">
+        ${sec("Vols sans poste", R.todo.length, R.todo.map((it) => { const b = bestSugg(it.v.id); return row(zt(it.start > 0 ? it.start : it.end), volOf(it.v), [it.v.type || "type ?", it.v.origin ? "de " + it.v.origin : "", b ? "proposé : " + b.id : ""].filter(Boolean).join(" · "), b ? b.id + " ?" : "", it.v.id, "todo"); }).join(""), "Aucun vol sans poste.")}
+        ${sec("Conflits", R.conf.length, R.conf.map((c) => row(zt(c.it.start), volOf(c.it.v), conflictLine(c), c.it.parking, c.it.v.id, "bad")).join(""), "Aucun conflit.")}
+        ${sec("Retards (15 min et plus)", R.late.length, R.late.map((x) => row(zt(x.t), (x.leg === "arr" ? x.it.v.vol : x.it.v.volDep) || volOf(x.it.v), `${x.leg === "arr" ? "arrivée" : "départ"} +${x.m} min${st.conflicts && [...st.conflicts.values()].some((c) => c.it.v.id === x.it.v.id || (c.other && c.other.v && c.other.v.id === x.it.v.id)) ? " · déborde sur un autre vol" : ""}`, x.it.parking || "", x.it.v.id, "late")).join(""), "Aucun retard signalé.")}
+        ${sec("Postes qui se libèrent", R.free.length, R.free.map((it) => row(zt(it.end), it.parking + " libre", `départ ${it.v.volDep || it.v.vol || ""}${it.towTo ? " (tractage vers le " + it.towTo + ")" : ""}`, it.parking, it.v.id, "free")).join(""), "Aucun poste ne se libère.")}
+      </div>
+      <p class="rl-foot">Plan Parking LFML · état au ${esc(new Date().toLocaleString("fr-FR"))} · heures Z · postes saisis sur l'appli, à confirmer sur place</p></div>`;
+  }
+  function openReleve() {
+    const m = $("releveModal"), b = m.querySelector(".rl-body"), y = b && !m.classList.contains("hidden") ? b.scrollTop : 0;
+    m.innerHTML = releveHtml(false); m.classList.remove("hidden");
+    if (y) m.querySelector(".rl-body").scrollTop = y;
+  }
+  function refreshReleve() { if (!$("releveModal").classList.contains("hidden")) openReleve(); }
+  function printReleve() {
+    const p = $("printArea");
+    p.innerHTML = releveHtml(true);
+    document.body.classList.add("printing");
+    const done = () => { document.body.classList.remove("printing"); p.innerHTML = ""; window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    setTimeout(() => { window.print(); setTimeout(done, 1500); }, 50);
+  }
+  // Tableau de la journée (CSV « ; » avec BOM : s'ouvre tel quel dans Excel ou Numbers en français)
+  function exportDay() {
+    const E = st.entries, cell = (x) => { const v = String(x == null ? "" : x); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const rows = [["Jour", "Poste", "Origine du poste", "Arrivée", "Provenance", "Bloc arrivée Z", "Départ", "Destination", "Bloc départ Z", "Type", "Immat", "Tractage", "Retard arrivée (min)", "Retard départ (min)", "Conflit"]];
+    const confOf = (it) => { const c = st.conflicts && st.conflicts.get(it.v.segKey || it.v.id); return c ? (c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg) : ""; };
+    for (const it of st.items.concat(st.unplaced).slice().sort((a, b) => a.start - b.start)) {
+      const v = it.v, d = C.rotationDelays(v.r, E);
+      rows.push([st.day, it.parking || "", it.parking ? (v.standFrom === "porte" ? "porte " + v.porte + " (à confirmer)" : "saisi") : "à placer",
+        v.seg ? "" : v.vol, v.origin, it.start > 0 ? zt(it.start) : "", v.volDep, v.dest, it.end < C.MINUTES_IN_DAY ? zt(it.end) : "",
+        v.type, v.immat, it.towFrom ? "depuis le " + it.towFrom : it.towTo ? "vers le " + it.towTo : "", d.arr === null ? "" : d.arr, d.dep === null ? "" : d.dep, confOf(it)]);
+    }
+    const csv = "\ufeff" + rows.map((r) => r.map(cell).join(";")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `plan-parking-${st.day}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`Journée exportée : ${rows.length - 1} lignes (plan-parking-${st.day}.csv)`);
+  }
+
+  // ── Alertes : vol sans poste à moins de 30 min du bloc, nouveau conflit dans les 3 h (une fois chacun) ──
+  // Appli ouverte seulement (pas de serveur de notifications : les saisies restent chiffrées sur les appareils).
+  const ALERT_KEY = "pp-alerts";
+  let alertsOn = true;
+  try { alertsOn = localStorage.getItem(ALERT_KEY) !== "0"; } catch (e) { /* rien */ }
+  const alertSeen = new Set((() => { try { return JSON.parse(sessionStorage.getItem("pp-alerts-seen") || "[]"); } catch (e) { return []; } })());
+  let alertPrimed = false;
+  function notify(title, body) {
+    toast(title + " — " + body);
+    try {
+      if (window.Notification && Notification.permission === "granted" && document.hidden) {
+        if (navigator.serviceWorker && navigator.serviceWorker.ready) navigator.serviceWorker.ready.then((r) => r.showNotification(title, { body, tag: title + body, icon: "icon-192.png" })).catch(() => new Notification(title, { body }));
+        else new Notification(title, { body });
+      }
+    } catch (e) { /* rien */ }
+  }
+  function checkAlerts() {
+    if (!alertsOn || !(st.live || st.demo) || st.day !== C.dayKey(st.demo ? st.dayMs : Date.now())) return;
+    const now = st.t, fresh = [];
+    for (const it of st.unplaced) if (it.start > now && it.start - now <= 30 && !it.v.seg) fresh.push(["u|" + it.v.id, "Vol sans poste", `${it.v.vol || it.v.volDep} au bloc à ${zt(it.start)} Z${bestSugg(it.v.id) ? " · proposé : " + bestSugg(it.v.id).id : ""}`]);
+    for (const c of openConflicts()) if (c.it.start - now <= 180) fresh.push(["c|" + (c.it.v.segKey || c.it.v.id) + "|" + c.kind + "|" + c.it.parking, "Conflit au " + c.it.parking, `${volOf(c.it.v)} : ${c.kind === "type" || c.kind === "tow" ? c.msg : c.msg}${C.delayCause(c, st.entries) ? " (" + C.delayCause(c, st.entries) + ")" : ""}`]);
+    const news = fresh.filter((x) => !alertSeen.has(x[0]));
+    for (const x of news) alertSeen.add(x[0]);
+    try { sessionStorage.setItem("pp-alerts-seen", JSON.stringify([...alertSeen].slice(-500))); } catch (e) { /* rien */ }
+    if (!alertPrimed) { alertPrimed = true; return; } // à l'ouverture : l'existant est dans la relève, pas en alertes
+    if (news.length === 1) notify(news[0][1], news[0][2]);
+    else if (news.length > 1) notify(`${news.length} nouvelles alertes`, news.slice(0, 3).map((x) => x[1] + " : " + x[2]).join(" · "));
+  }
+  async function toggleAlerts() {
+    alertsOn = !alertsOn;
+    try { localStorage.setItem(ALERT_KEY, alertsOn ? "1" : "0"); } catch (e) { /* rien */ }
+    if (alertsOn && window.Notification && Notification.permission === "default") { try { await Notification.requestPermission(); } catch (e) { /* rien */ } }
+    renderAlertBtn(); refreshReleve();
+    toast(alertsOn ? "Alertes activées (appli ouverte)" : "Alertes désactivées");
+  }
+  function renderAlertBtn() { const b = $("alertBtn"); if (b) { b.classList.toggle("off", !alertsOn); b.title = alertsOn ? "Alertes activées : vol sans poste à 30 min, nouveau conflit (clic : désactiver)" : "Alertes désactivées (clic : activer)"; } }
+
   // ── Interactions carte ──
   function pick(px, py) {
     const [rx, ry] = toRef(px, py);
@@ -1362,6 +1485,13 @@
         for (const [rr, b] of list) setRot(rr, "stand", b.id);
         commit(); toast(`${list.length} vols placés`); break; }
       case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
+      case "releve": openReleve(); break;
+      case "close-rel": $("releveModal").classList.add("hidden"); break;
+      case "rel-h": relH = Number(act.dataset.h) || 3; try { localStorage.setItem(REL_KEY, String(relH)); } catch (e) { /* rien */ } openReleve(); break;
+      case "rel-print": printReleve(); break;
+      case "rel-csv": exportDay(); break;
+      case "rel-open": $("releveModal").classList.add("hidden"); document.body.classList.remove("side-open"); select({ kind: "flight", id: act.dataset.id }, { focus: true }); break;
+      case "alerts": toggleAlerts(); break;
       case "sync-off": syncDisable(); break;
       case "solo": setSolo(!isSolo()); break;
       case "step": setManual(st.t + Number(act.dataset.m || 0)); break; // ±15 min, lecture en cours conservée
@@ -1389,6 +1519,7 @@
     if (t === $("sourceModal")) { $("sourceModal").classList.add("hidden"); return; }
     if (t === $("flightModal")) { closeFlightModal(); return; }
     if (t === $("gatesModal")) { $("gatesModal").classList.add("hidden"); return; }
+    if (t === $("releveModal")) { $("releveModal").classList.add("hidden"); return; }
     if (t.closest("#sourceBtn")) return openSourceModal();
     if (t.closest("[data-close]")) return select(null);
     if (t.closest("#flightModal")) return;
@@ -1438,6 +1569,7 @@
     if (e.key === "Escape") {
       if (st.fm) closeFlightModal();
       else if (!$("gatesModal").classList.contains("hidden")) $("gatesModal").classList.add("hidden");
+      else if (!$("releveModal").classList.contains("hidden")) $("releveModal").classList.add("hidden");
       else if (!$("sourceModal").classList.contains("hidden")) $("sourceModal").classList.add("hidden");
       else if (st.panel) select(null);
       else if (isSolo()) setSolo(false);
@@ -1445,6 +1577,7 @@
       return;
     }
     if (typing || st.fm || !$("gatesModal").classList.contains("hidden")) return;
+    if (e.key === "r" || e.key === "R") { if ($("releveModal").classList.contains("hidden")) openReleve(); else $("releveModal").classList.add("hidden"); return; }
     if (e.key === " ") { e.preventDefault(); togglePlay(); }
     else if (e.key === "ArrowRight") setManual(st.t + (e.shiftKey ? 30 : 5));
     else if (e.key === "ArrowLeft") setManual(st.t - (e.shiftKey ? 30 : 5));
@@ -1593,7 +1726,7 @@
     return new Set(C.compatibleStands(it.v.type, OPS, ZONE_IDS).filter((p) => !C.standConflict(p, it.v.type, it.start, it.end, ctx)));
   }
   function markDrop() {
-    for (const t of $("board").querySelectorAll(".tile[data-stand]")) {
+    for (const t of document.querySelectorAll("#board .tile[data-stand], #offmap .otile[data-stand]")) {
       const ok = Boolean(st.drag) && st.drag.ok.has(t.dataset.stand);
       t.classList.toggle("drop-ok", ok); t.classList.toggle("drop-no", Boolean(st.drag) && !ok);
       t.classList.toggle("drop-on", st.dropStand === t.dataset.stand);
@@ -1611,7 +1744,7 @@
   }
   function dropTarget(e) {
     const t = e.target instanceof Element ? e.target : null;
-    const tile = t && t.closest("#board .tile[data-stand]");
+    const tile = t && t.closest("#board .tile[data-stand], #offmap .otile[data-stand]");
     if (tile) return tile.dataset.stand;
     if (t === canvas && st.mode === "plan") { const r = canvas.getBoundingClientRect(); return pickStand(e.clientX - r.left, e.clientY - r.top); }
     return null;
@@ -1663,7 +1796,7 @@
   function touchDragCancel() { clearTimeout(TD.timer); TD.el = null; }
   function touchPoint(x, y) {
     const t = document.elementFromPoint(x, y);
-    const tile = t && t.closest("#board .tile[data-stand]");
+    const tile = t && t.closest("#board .tile[data-stand], #offmap .otile[data-stand]");
     if (tile) return tile.dataset.stand;
     if (t === canvas && st.mode === "plan") { const r = canvas.getBoundingClientRect(); return pickStand(x - r.left, y - r.top); }
     return null;
@@ -1785,6 +1918,7 @@
   $("typeList").innerHTML = Object.keys(OPS.AIRCRAFT_DIMENSIONS).map((t) => `<option value="${esc(t)}"></option>`).join("");
   try { if (sessionStorage.getItem("pp-portrait")) document.body.classList.add("portrait-ok"); } catch (e) { /* rien */ }
   if (taxi) $("qfu").textContent = qfu; else $("qfu").classList.add("hidden");
+  renderAlertBtn();
   resize(); fit(); syncTime(); renderSource(); rebuild();
   canvas.style.cursor = "grab";
   // Aides de mise au point : index.html?demo=1&t=600 (démonstration figée à 10:00 Z)
