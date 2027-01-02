@@ -166,7 +166,7 @@
     st.listKey = ""; st.boardKey = ""; st.zonesKey = ""; st.dirty = true;
     drawLoad(); renderDays(); renderEmpty(); renderTabs();
   }
-  // Propositions : porte au contact, zone attendue, habitudes de la compagnie (postes saisis ces 3 derniers jours)
+  // Propositions : porte au contact, zone attendue, habitudes de la compagnie pour le cargo (postes saisis ces 3 derniers jours)
   function suggestOpts() {
     const alOf = new Map(st.flights.map((f) => [f.key, f.al])), hist = new Map();
     for (const [k, e] of Object.entries(st.entries.flights || {})) {
@@ -176,7 +176,8 @@
     const zoneIds = new Map(ZONES.map((z) => [z.name, new Set(z.parkings)]));
     return (it) => {
       const v = it.v, leg = v.r.arr || v.r.dep || {}, first = expectedZone(v);
-      return { gate: C.gateStands(st.entries.gates, v.porte), zone: zoneIds.get(first) || new Set(), hist: hist.get(leg.al) || new Map() };
+      // habitudes : cargo seulement — ailleurs les postes changent chaque jour (type, retards, annulations, travaux ; Raph, 02/01/2027)
+      return { gate: C.gateStands(st.entries.gates, v.porte), zone: zoneIds.get(first) || new Set(), hist: (v.cargo && hist.get(leg.al)) || new Map() };
     };
   }
   const expectedZone = C.expectedZone;
