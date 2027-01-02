@@ -4,7 +4,7 @@
 // rotation et indisponibilités : saisis ici (st.entries), enregistrés sur le poste. Logique dans lib/core.js.
 (function () {
   "use strict";
-  const C = window.PlanCore, MAP = window.MAP_DATA, SD = window.STANDS_DATA, OPS = window.OPS_DATA;
+  const C = window.PlanCore, MAP = window.MAP_DATA, SD = window.STANDS_DATA, OPS = window.OPS_DATA, TX = window.TAXI_DATA || null;
   const STANDS = SD.STANDS, MUA = SD.MUA, PXM = SD.PX_PER_M;
   const $ = (id) => document.getElementById(id);
   const DRAG = window.matchMedia("(hover: hover) and (pointer: fine)").matches ? 'draggable="true" ' : "";
@@ -52,6 +52,48 @@
   if (SD.APRON_PATCH) { // aire des postes 21-23 (SUP AIP), absente de la carte de base
     const q = SD.APRON_PATCH.poly;
     paths.apron.push(new Path2D("M" + q.map((p) => p[0] + " " + p[1]).join("L") + "Z"));
+  }
+
+  // Voies de circulation et pistes (OpenStreetMap, data/taxi-data.js)
+  const line2d = (pts) => new Path2D("M" + pts.map((p) => p[0] + " " + p[1]).join("L"));
+  const taxi = TX ? {
+    ways: TX.taxiways.map((w) => line2d(w.pts)),
+    runways: TX.runways.map((r) => ({ path: line2d(r.pts), w: r.w })),
+    // un libellé par voie, au milieu de son plus long tronçon
+    refs: (() => {
+      const by = new Map();
+      for (const w of TX.taxiways) {
+        if (!/^[A-Z]\d{0,2}$/.test(w.ref) || AREA_LABELS.some((l) => l[4] === 2 && l[0] === w.ref)) continue; // déjà nommée sur le plan
+        for (let i = 1; i < w.pts.length; i++) {
+          const a = w.pts[i - 1], b = w.pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), o = by.get(w.ref);
+          if (!o || l > o.l) by.set(w.ref, { l, x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, a: Math.atan2(b[1] - a[1], b[0] - a[0]) });
+        }
+      }
+      return [...by].map(([ref, o]) => ({ ref, ...o, a: Math.abs(o.a) > Math.PI / 2 ? o.a + Math.PI : o.a }));
+    })(),
+    // point d'arrêt : barre perpendiculaire à la voie la plus proche
+    holds: TX.holds.map((h) => {
+      let b = null;
+      for (const w of TX.taxiways) for (let i = 1; i < w.pts.length; i++) {
+        const a = w.pts[i - 1], c = w.pts[i], dx = c[0] - a[0], dy = c[1] - a[1], L2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((h[0] - a[0]) * dx + (h[1] - a[1]) * dy) / L2));
+        const d = Math.hypot(a[0] + t * dx - h[0], a[1] + t * dy - h[1]);
+        if (!b || d < b.d) b = { d, a: Math.atan2(dy, dx) };
+      }
+      return { x: h[0], y: h[1], a: b ? b.a + Math.PI / 2 : 0 };
+    }),
+    routes: new Map(),
+  } : null;
+  // Piste en service pour le roulage estimé : 31 par défaut (mistral), 13 au choix, mémorisé sur l'appareil
+  const QFU_KEY = "pp-qfu";
+  let qfu = "31";
+  try { if (localStorage.getItem(QFU_KEY) === "13") qfu = "13"; } catch (e) { /* rien */ }
+  const runwayInUse = () => ({ ref: "13L/31R", thr: qfu === "13" ? "13L" : "31R" });
+  function taxiRouteFor(it, kind, dims, mode) {
+    if (!taxi) return null;
+    const k = [it.parking, kind, qfu, Math.round(dims.lg), mode].join("|");
+    if (!taxi.routes.has(k)) taxi.routes.set(k, C.taxiRoute(TX, kind, STANDS[it.parking], dims, mode, runwayInUse(), PXM));
+    return taxi.routes.get(k);
   }
 
   const canvas = $("canvas"), ctx = canvas.getContext("2d"), mapEl = $("map");
@@ -183,7 +225,9 @@
     ctx.fillStyle = THEME.bg; for (const p of paths.holes) ctx.fill(p);
     ctx.fillStyle = THEME.building; for (const p of paths.buildings) ctx.fill(p);
     ctx.strokeStyle = THEME.line; ctx.lineWidth = 1 / s; for (const p of paths.lines) ctx.stroke(p);
+    if (taxi) drawTaxiways(s);
     ctx.restore();
+    if (taxi) drawTaxiLabels(s);
     // Libellés de zones : typographie de l'app, pas celle de la carte d'origine
     ctx.save();
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -196,6 +240,60 @@
       ctx.save(); ctx.translate(a[0], a[1]); if (rot) ctx.rotate(rot * Math.PI / 180);
       ctx.fillText(txt, 0, 0); ctx.restore();
     }
+    ctx.restore();
+  }
+
+  // Pistes (bande grise, axe blanc tireté), lignes de guidage jaunes, points d'arrêt (repère plan déjà appliqué)
+  function drawTaxiways(s) {
+    ctx.lineCap = "butt"; ctx.lineJoin = "round";
+    for (const r of taxi.runways) {
+      ctx.strokeStyle = "#1c2536"; ctx.lineWidth = r.w; ctx.stroke(r.path);
+      ctx.strokeStyle = "rgba(226,232,240,0.55)"; ctx.lineWidth = Math.max(0.8, 1.2 / s) ; ctx.setLineDash([30 * PXM, 20 * PXM]); ctx.stroke(r.path); ctx.setLineDash([]);
+    }
+    ctx.strokeStyle = "rgba(250,204,21,0.42)"; ctx.lineWidth = Math.max(0.6, 1.1 / s);
+    for (const p of taxi.ways) ctx.stroke(p);
+    if (s >= 0.9) {
+      ctx.strokeStyle = "rgba(250,204,21,0.85)"; ctx.lineWidth = 1.6 / s;
+      const hw = 9 * PXM;
+      for (const h of taxi.holds) {
+        const dx = Math.cos(h.a) * hw, dy = Math.sin(h.a) * hw;
+        ctx.beginPath(); ctx.moveTo(h.x - dx, h.y - dy); ctx.lineTo(h.x + dx, h.y + dy); ctx.stroke();
+      }
+    }
+  }
+  function drawTaxiLabels(s) {
+    ctx.save();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const size = Math.max(9, Math.min(15, 7 * s));
+    ctx.font = `700 ${size}px Inter, system-ui, sans-serif`;
+    const inUse = runwayInUse().thr;
+    for (const ref of Object.keys(TX.ends)) {
+      const pair = Object.entries(TX.ends[ref]);
+      for (const [thr, p] of pair) {
+        const q = pair.find((x) => x[0] !== thr)[1], a = toScreen(p[0], p[1]), b = toScreen(q[0], q[1]);
+        const on = ref === "13L/31R" && thr === inUse, txt = on ? thr + " · en service" : thr;
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, off = ctx.measureText(txt).width / 2 + 8; // dans l'axe, vers l'intérieur
+        const x = a[0] + (b[0] - a[0]) / L * off, y = a[1] + (b[1] - a[1]) / L * off - size * 1.5;
+        if (x < -60 || y < -20 || x > cw + 60 || y > ch + 20) continue;
+        ctx.fillStyle = on ? "#fde047" : "rgba(226,232,240,0.6)";
+        ctx.fillText(txt, x, y);
+      }
+    }
+    if (s >= 1) {
+      ctx.font = `700 ${Math.max(8, Math.min(12, 5 * s))}px Inter, system-ui, sans-serif`;
+      for (const r of taxi.refs) {
+        const a = toScreen(r.x, r.y);
+        if (a[0] < -20 || a[1] < -20 || a[0] > cw + 20 || a[1] > ch + 20) continue;
+        ctx.save(); ctx.translate(a[0], a[1]); ctx.rotate(r.a);
+        const w = ctx.measureText(r.ref).width + 6, h = 13;
+        ctx.fillStyle = "rgba(10,15,26,0.85)"; ctx.fillRect(-w / 2, -h / 2, w, h);
+        ctx.fillStyle = "#facc15"; ctx.fillText(r.ref, 0, 0.5);
+        ctx.restore();
+      }
+    }
+    ctx.font = "500 9px Inter, system-ui, sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+    ctx.fillStyle = "rgba(148,163,184,0.6)";
+    ctx.fillText(cw < 560 ? "Voies © OpenStreetMap" : "Roulage estimé · voies © contributeurs OpenStreetMap (ODbL)", cw - 6, ch - 4);
     ctx.restore();
   }
 
@@ -287,17 +385,31 @@
     const drawn = [], off = [];
     let nPark = 0, nArr = 0, nDep = 0;
     const pulse = (now % 1300) / 1300;
-    for (const a of act) {
+    // Roulage estimé : arrivées TAXI_IN min avant le bloc, départs TAXI_OUT min après (hors tractages)
+    const moving = [], seen = new Set();
+    if (taxi) for (const it of st.items) {
+      const ph = C.taxiPhase(it, st.t);
+      if (!ph || !STANDS[it.parking]) continue;
+      const dims = C.typeDims(it.v.type, OPS.AIRCRAFT_DIMENSIONS), mode = C.departMode(it.parking, it.v.type, MUA);
+      const r = taxiRouteFor(it, ph.phase === "arriving" ? "arr" : "dep", dims, mode);
+      if (!r) continue;
+      seen.add(it);
+      moving.push({ it, ph, taxi: C.taxiPose(r, ph.p) });
+    }
+    for (const a of act) { // compteurs : phases du poste (computePhase), inchangées par le roulage
+      if (a.ph.phase === "parked") nPark++; else if (towPhase(a.it, a.ph)) { /* tractage : ni arrivée ni départ */ } else if (a.ph.phase === "arriving") nArr++; else nDep++;
+    }
+    const list = act.filter((a) => !(seen.has(a.it) && a.ph.phase !== "parked")).concat(moving);
+    for (const a of list) {
       const it = a.it, ph = a.ph, f = it.v;
-      if (ph.phase === "parked") nPark++; else if (towPhase(it, ph)) { /* tractage : ni arrivée ni départ */ } else if (ph.phase === "arriving") nArr++; else nDep++;
       const sd = STANDS[it.parking];
       if (!sd) { if (ph.phase === "parked") off.push(it); continue; }
       const dims = C.typeDims(f.type, OPS.AIRCRAFT_DIMENSIONS);
       const mode = it.towTo ? "push" : C.departMode(it.parking, f.type, MUA);
-      const pose = C.aircraftPose(sd, dims, ph, mode, PXM);
+      const pose = a.taxi || C.aircraftPose(sd, dims, ph, mode, PXM);
       const sc = toScreen(pose.cx, pose.cy);
       const justBlocked = ph.phase === "parked" && ph.sinceBlock < C.BLOCK_FLASH_MIN;
-      const color = occ.get(it.parking);
+      const color = a.taxi ? COLORS[ph.phase] : occ.get(it.parking);
       const isSel = st.sel && st.sel.kind === "flight" && st.sel.id === f.id;
       const isHov = st.hover && st.hover.kind === "flight" && st.hover.id === f.id;
 
@@ -310,7 +422,7 @@
       ctx.save();
       ctx.globalAlpha = pose.alpha;
       ctx.translate(sc[0], sc[1]); ctx.rotate(pose.hdg); ctx.scale(k, k);
-      if ((ph.phase === "departing" && mode === "push" && ph.p < 0.75) || (ph.phase === "arriving" && it.towFrom)) { // tracteur de repoussage
+      if (!a.taxi && ((ph.phase === "departing" && mode === "push" && ph.p < 0.75) || (ph.phase === "arriving" && it.towFrom))) { // tracteur de repoussage
         ctx.fillStyle = "#facc15"; ctx.strokeStyle = "#0a0f1a"; ctx.lineWidth = 0.35;
         ctx.beginPath(); ctx.rect(dims.lg / 2 + 1.2, -1.7, 5, 3.4); ctx.fill(); ctx.stroke();
       }
@@ -1236,6 +1348,13 @@
       case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
       case "sync-off": syncDisable(); break;
       case "solo": setSolo(!isSolo()); break;
+      case "qfu": // piste en service pour le roulage estimé
+        qfu = qfu === "31" ? "13" : "31";
+        try { localStorage.setItem(QFU_KEY, qfu); } catch (e) { /* rien */ }
+        if (taxi) taxi.routes.clear();
+        $("qfu").textContent = qfu; st.dirty = true;
+        toast(`Piste en service : ${qfu === "13" ? "13L" : "31R"} (roulage estimé)`);
+        break;
       case "side": document.body.classList.toggle("side-open"); break;
       case "gates-close": $("gatesModal").classList.add("hidden"); break;
       case "fullscreen": toggleFullscreen(); break;
@@ -1648,6 +1767,7 @@
   $("standList").innerHTML = ALL_STANDS.map((id) => `<option value="${esc(id)}"></option>`).join("");
   $("typeList").innerHTML = Object.keys(OPS.AIRCRAFT_DIMENSIONS).map((t) => `<option value="${esc(t)}"></option>`).join("");
   try { if (sessionStorage.getItem("pp-portrait")) document.body.classList.add("portrait-ok"); } catch (e) { /* rien */ }
+  if (taxi) $("qfu").textContent = qfu; else $("qfu").classList.add("hidden");
   resize(); fit(); syncTime(); renderSource(); rebuild();
   canvas.style.cursor = "grab";
   // Aides de mise au point : index.html?demo=1&t=600 (démonstration figée à 10:00 Z)
