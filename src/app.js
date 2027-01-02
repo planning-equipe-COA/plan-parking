@@ -37,7 +37,7 @@
   const st = {
     flights: [], entries: emptyEntries(), realEntries: null, sdoc: {}, feed: null, rots: [], unplaced: [], unavSlots: [],
     demo: false, mode: "plan", boardKey: "", zonesKey: "", panel: null, fm: null,
-    day: C.dayKey(Date.now()), dayMs: C.dayStart(Date.now()), live: true, t: C.nowMinutes(), playing: false, speed: 5,
+    day: C.dayKey(Date.now()), dayMs: C.dayStart(Date.now()), live: true, t: C.nowMinutes(), playing: false, speed: 1,
     items: [], tags: true, tab: "moves", query: "",
     view: { s: 1, ox: 0, oy: 0 }, drawn: [], hover: null, sel: null,
     dirty: true, lastDraw: 0, lastTick: 0, lastList: -1, listKey: "", lastRebuild: 0,
@@ -827,7 +827,8 @@
       }).join("") + (nextIdx === mv.length ? '<div class="now-line"><span>maintenant</span></div>' : "");
       if (st.live || st.playing || st.lastList !== bucket) {
         const nl = el.querySelector(".now-line");
-        if (nl && !el.matches(":hover")) el.scrollTop = Math.max(0, nl.offsetTop - el.clientHeight * 0.35);
+        // pas pendant qu'on fait défiler la liste (souris dessus, ou doigt / molette il y a moins de 20 s)
+        if (nl && !el.matches(":hover") && Date.now() - listTouched > 20000) el.scrollTop = Math.max(0, nl.offsetTop - el.clientHeight * 0.35);
       }
       st.lastList = bucket;
       return;
@@ -1259,7 +1260,16 @@
     if (st.playing) { st.live = false; if (st.t >= C.MINUTES_IN_DAY) st.t = 0; st.lastTick = performance.now(); }
     syncTime();
   }
-  $("speed").addEventListener("change", (e) => { st.speed = Number(e.target.value) || 1; });
+  // Vitesse de lecture retenue sur l'appareil (1 min/s par défaut : 5 min/s défilait trop vite)
+  const SPEED_KEY = "pp-speed";
+  $("speed").addEventListener("change", (e) => {
+    st.speed = Number(e.target.value) || 1;
+    try { localStorage.setItem(SPEED_KEY, e.target.value); } catch (err) { /* rien */ }
+  });
+  try {
+    const sv = localStorage.getItem(SPEED_KEY);
+    if (sv && [...$("speed").options].some((o) => o.value === sv)) { $("speed").value = sv; st.speed = Number(sv); }
+  } catch (err) { /* rien */ }
   function setDay(key) {
     const changed = key !== st.day;
     st.day = key;
@@ -1291,6 +1301,8 @@
     if (ALL_STANDS.includes(q)) select({ kind: "stand", id: q }, { focus: true });
     else { const first = $("list").querySelector("[data-flight],[data-stand]"); if (first) first.click(); }
   });
+  let listTouched = 0;
+  for (const ev of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"]) $("list").addEventListener(ev, () => { listTouched = Date.now(); }, { passive: true });
   $("tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) setTab(b.dataset.tab); });
   function onAction(act) {
     const a = act.dataset.act, r = st.fm ? rotById(st.fm) : null;
@@ -1352,6 +1364,7 @@
       case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
       case "sync-off": syncDisable(); break;
       case "solo": setSolo(!isSolo()); break;
+      case "step": setManual(st.t + Number(act.dataset.m || 0)); break; // ±15 min, lecture en cours conservée
       case "qfu": // piste en service pour le roulage estimé
         qfu = qfu === "31" ? "13" : "31";
         try { localStorage.setItem(QFU_KEY, qfu); } catch (e) { /* rien */ }

@@ -87,10 +87,14 @@
 
   <footer class="time">
     <div class="clock"><span id="clock">--:--</span><small>Z</small></div>
+    <button class="round step" data-act="step" data-m="-15" title="15 min plus tôt (←, Maj+← : 30 min)" aria-label="15 minutes plus tôt">−15</button>
     <button class="round" id="play" title="Lecture / pause (Espace)">▶</button>
+    <button class="round step" data-act="step" data-m="15" title="15 min plus tard (→, Maj+→ : 30 min)" aria-label="15 minutes plus tard">+15</button>
     <select id="speed" title="Vitesse de lecture">
-      <option value="1">1 min/s</option>
-      <option value="5" selected>5 min/s</option>
+      <option value="0.0166667">Temps réel</option>
+      <option value="0.25">15 s/s</option>
+      <option value="1" selected>1 min/s</option>
+      <option value="5">5 min/s</option>
       <option value="15">15 min/s</option>
       <option value="60">1 h/s</option>
     </select>
