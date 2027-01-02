@@ -750,9 +750,39 @@
     commit();
   }
   let toastTimer = null;
-  function toast(msg) {
+  function toast(msg, undoable) {
     const el = $("toast"); el.textContent = msg; el.classList.remove("hidden");
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+    if (undoable && undoStack.length) { const b = document.createElement("button"); b.className = "toast-undo"; b.dataset.act = "undo"; b.textContent = "Annuler"; el.appendChild(b); }
+    el.classList.toggle("with-undo", Boolean(undoable && undoStack.length));
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), undoable ? 7000 : 3200);
+  }
+  // ── Annuler une attribution de poste (placer, glisser, proposé, retirer) ──
+  // On ne garde que les vols touchés par l'action : l'annulation ne défait pas ce qu'un autre appareil a saisi entre-temps.
+  const undoStack = [];
+  function withUndo(label, fn) {
+    const before = JSON.stringify(st.entries.flights), prev = JSON.parse(before);
+    fn();
+    const now = st.entries.flights || {}, changed = {};
+    for (const k of new Set(Object.keys(prev).concat(Object.keys(now)))) if (JSON.stringify(prev[k]) !== JSON.stringify(now[k])) changed[k] = prev[k] || null;
+    if (!Object.keys(changed).length) return false;
+    undoStack.push({ label, prev: changed, demo: st.demo });
+    if (undoStack.length > 30) undoStack.shift();
+    renderUndo();
+    return true;
+  }
+  function undo() {
+    const u = undoStack.pop();
+    if (!u) return toast("Rien à annuler");
+    if (u.demo !== st.demo) { undoStack.length = 0; renderUndo(); return toast("Rien à annuler"); }
+    for (const [k, e] of Object.entries(u.prev)) { if (e) st.entries.flights[k] = e; else delete st.entries.flights[k]; }
+    commit(); renderUndo();
+    toast("Annulé : " + u.label);
+  }
+  function renderUndo() {
+    const b = $("undoBtn"); if (!b) return;
+    const u = undoStack[undoStack.length - 1];
+    b.classList.toggle("hidden", !u);
+    b.title = u ? "Annuler : " + u.label + " (⌘Z / Ctrl+Z)" : "";
   }
 
   // ── Panneaux latéraux ──
@@ -808,7 +838,18 @@
     if (st.tab === "conf") {
       let list = openConflicts();
       if (q) list = list.filter((c) => c.it.parking.includes(q) || flightMatches(c.it.v, q));
-      el.innerHTML = list.length ? '<div class="list-tip">Vols placés sur un poste qui pose problème (à partir de l\'heure affichée). Clic : ouvrir le vol et choisir un autre poste.</div>' + list.map((c) => {
+      // répartition par cause, pour repérer un réglage qui fabrique des conflits
+      const KIND = { overlap: "poste déjà pris", gap: `écart < ${C.STAND_GAP} min`, neut: "neutralisation", unav: "indisponible", type: "type non prévu", tow: "tractage" };
+      const cnt = new Map(), inc = (k) => cnt.set(k, (cnt.get(k) || 0) + 1);
+      let assumed = 0, fromGate = 0;
+      for (const c of list) {
+        inc(KIND[c.kind] || c.kind);
+        if (c.it.v.standFrom === "porte" || (c.other && c.other.v && c.other.v.standFrom === "porte")) fromGate++;
+        if (c.it.sp.openStart || c.it.sp.openEnd || (c.other && c.other.sp && (c.other.sp.openStart || c.other.sp.openEnd))) assumed++;
+      }
+      const split = [...cnt].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${n} ${k}`).join(" · ")
+        + (fromGate ? ` — dont ${fromGate} avec un poste déduit de la porte` : "") + (assumed ? ` — dont ${assumed} avec une arrivée ou un départ supposé` : "");
+      el.innerHTML = list.length ? `<div class="list-tip"><b>${list.length} conflit${list.length > 1 ? "s" : ""} :</b> ${esc(split)}.<br>Vols placés sur un poste qui pose problème (à partir de l'heure affichée). Clic : ouvrir le vol et choisir un autre poste.</div>` + list.map((c) => {
         const f = c.it.v, t = f.r.arr ? c.it.start : c.it.end;
         return `<button class="row conf${selId === f.id ? " sel" : ""}" data-flight="${esc(f.id)}" data-time="${Math.max(0, Math.round(c.it.start))}">` +
           `<span class="row-time">${t >= C.MINUTES_IN_DAY ? "J+1" : t < 0 ? "J−1" : C.fmtTime(t)}</span><span class="row-main"><b>${esc([f.vol, f.volDep].filter(Boolean).join(" → "))}</b><small>${esc(c.kind === "type" || c.kind === "tow" ? c.msg : "Poste " + c.msg)}${C.delayCause(c, st.entries) ? `<i class="cause"> — ${esc(C.delayCause(c, st.entries))}</i>` : ""}</small></span>` +
@@ -1083,7 +1124,8 @@
     const id = String(raw || "").trim().toUpperCase();
     if (!id) return;
     if (!ALL_STANDS.includes(id)) return toast(`Poste ${id} inconnu`);
-    setStand(r, id); commit();
+    const l = `${r.arr ? r.arr.n : r.dep.n} placé au ${id}`;
+    withUndo(l, () => setStand(r, id)); commit(); toast(l, true);
   }
   // Modifie un tractage enregistré (i = rang dans la liste) ; refuse une heure invalide
   function towEdit(r, i, ms) {
@@ -1443,11 +1485,12 @@
       case "blk-clear": setField(act.dataset.key, "block", null); commit(); break;
       case "out-now": setField(act.dataset.key, "out", roundMin(nowMs())); commit(); break;
       case "out-clear": setField(act.dataset.key, "out", null); commit(); break;
-      case "place": { const x = rotById(act.dataset.id); if (x) { setRot(x, "stand", act.dataset.stand); commit(); toast(`${x.arr ? x.arr.n : x.dep.n} placé au ${act.dataset.stand}`); } break; }
+      case "place": { const x = rotById(act.dataset.id); if (x) { const l = `${x.arr ? x.arr.n : x.dep.n} placé au ${act.dataset.stand}`; withUndo(l, () => setRot(x, "stand", act.dataset.stand)); commit(); toast(l, true); } break; }
       case "stand-pick": if (r) setStandFor(r, act.dataset.stand); break;
       case "stand-set": if (r) setStandFor(r, $("fmStand").value); break;
-      case "stand-clear": if (r) { setRot(r, "tows", null); setRot(r, "stand", null); setRot(r, "nogate", 1); commit(); } break;
-      case "stand-confirm": if (r) { const it = st.items.find((i) => i.v.id === r.id); if (it) { setRot(r, "stand", it.parking); commit(); } } break;
+      case "stand-clear": if (r) { const l = `poste retiré (${r.arr ? r.arr.n : r.dep.n})`; withUndo(l, () => { setRot(r, "tows", null); setRot(r, "stand", null); setRot(r, "nogate", 1); }); commit(); toast("Poste retiré", true); } break;
+      case "stand-confirm": if (r) { const it = st.items.find((i) => i.v.id === r.id); if (it) { withUndo(`${it.parking} confirmé`, () => setRot(r, "stand", it.parking)); commit(); } } break;
+      case "undo": undo(); break;
       case "tow-add": case "tow-pick": if (r) {
         const sp = C.rotationSpan(r, st.entries, nowMs()), ms = towTime(r, sp), to = a === "tow-pick" ? act.dataset.stand : $("twS").value;
         if (ms == null) { toast("Heure invalide : HH:MM ou HHMM, en Z"); break; }
@@ -1478,12 +1521,12 @@
         break; }
       case "portrait-ok": document.body.classList.add("portrait-ok"); try { sessionStorage.setItem("pp-portrait", "1"); } catch (e) { /* rien */ } resize(); break;
       case "sync-now": syncRound(); toast("Synchro…"); break;
-      case "sugg-ok": { const rr = rotById(act.dataset.id), b = bestSugg(act.dataset.id); if (rr && b) { setRot(rr, "stand", b.id); commit(); toast(`${rr.arr ? rr.arr.n : rr.dep.n} placé au ${b.id}`); } break; }
+      case "sugg-ok": { const rr = rotById(act.dataset.id), b = bestSugg(act.dataset.id); if (rr && b) { const l = `${rr.arr ? rr.arr.n : rr.dep.n} placé au ${b.id}`; withUndo(l, () => setRot(rr, "stand", b.id)); commit(); toast(l, true); } break; }
       case "sugg-all": {
         const list = st.unplaced.map((it) => [rotById(it.v.id), bestSugg(it.v.id)]).filter(([rr, b]) => rr && b);
         if (!list.length || !confirm(`Placer ${list.length} vol${list.length > 1 ? "s" : ""} sur le poste proposé ?\nChaque poste reste modifiable ensuite.`)) break;
-        for (const [rr, b] of list) setRot(rr, "stand", b.id);
-        commit(); toast(`${list.length} vols placés`); break; }
+        withUndo(`${list.length} vols placés d'un coup`, () => { for (const [rr, b] of list) setRot(rr, "stand", b.id); });
+        commit(); toast(`${list.length} vols placés`, true); break; }
       case "conflicts": setTab("conf"); document.body.classList.add("side-open"); break;
       case "releve": openReleve(); break;
       case "close-rel": $("releveModal").classList.add("hidden"); break;
@@ -1566,6 +1609,7 @@
       if (e.target.id === "unavReason" || e.target.id === "unavTo") { const b = $("panel").querySelector('[data-act="unav-add"]'); if (b) onAction(b); return; }
       if (e.target !== $("search")) { e.target.blur(); return; }
     }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); undo(); return; }
     if (e.key === "Escape") {
       if (st.fm) closeFlightModal();
       else if (!$("gatesModal").classList.contains("hidden")) $("gatesModal").classList.add("hidden");
@@ -1784,8 +1828,8 @@
     if (!id || !r) return;
     const why = it ? C.standConflict(id, it.v.type, it.start, it.end, conflictCtx(r.id, it.sp)) : "";
     const badType = it && ZONE_IDS.includes(id) && !C.compatibleStands(it.v.type, OPS, [id]).length;
-    setStand(r, id, seg); commit();
-    toast(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}` + (ok ? "" : ` — ⚠ ${why || (badType ? "type non prévu sur ce poste" : "à vérifier")}`));
+    withUndo(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}`, () => setStand(r, id, seg)); commit();
+    toast(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}` + (ok ? "" : ` — ⚠ ${why || (badType ? "type non prévu sur ce poste" : "à vérifier")}`), true);
   }
   document.addEventListener("dragend", () => { if (st.drag) endDrag(); });
 

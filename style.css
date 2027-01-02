@@ -16,7 +16,7 @@ button { cursor: pointer; }
 
 /* ── En-tête ── */
 .top { display: flex; align-items: center; gap: 18px; height: 56px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.brand { display: flex; align-items: center; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; flex-shrink: 0; }
 .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #38bdf8, #6366f1); position: relative; }
 .brand-mark::after { content: "P"; position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; font-size: 15px; color: #06111f; }
 .brand-name { font-weight: 700; font-size: 14px; letter-spacing: 0.01em; }
@@ -236,6 +236,9 @@ body.board-mode .side { display: none; }
 .unav-form .tin:first-child { flex: 1; }
 .unav-form .tin.t { width: 64px; text-align: center; }
 .toast { position: fixed; left: 50%; bottom: 86px; transform: translateX(-50%); padding: 9px 16px; border-radius: 9px; background: #1e293b; border: 1px solid var(--border-2); color: var(--text); font-weight: 600; box-shadow: 0 12px 30px rgba(0,0,0,0.5); z-index: 20; }
+.toast.with-undo { display: flex; align-items: center; gap: 12px; padding-right: 8px; }
+.toast-undo { background: var(--accent); color: #06111f; border: 0; border-radius: 7px; padding: 6px 12px; font-weight: 700; font-size: 13px; cursor: pointer; }
+.hbtn.undo { font-weight: 700; font-size: 18px; line-height: 1; }
 .src-box small.err { color: #fca5a5; }
 
 .sheet.fm { width: 720px; max-height: calc(100% - 40px); display: flex; flex-direction: column; }
@@ -319,8 +322,8 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .sidebtn { display: none; width: 36px; padding: 0; font-size: 16px; }
 .src-box.lock { margin-top: 10px; border-color: rgba(250,204,21,0.4); }
 @media (hover: none) { .tile, .row, .chip-btn, .btn, .dchip { touch-action: manipulation; } }
+@media (max-width: 1600px) { .brand > div { display: none; } }
 @media (max-width: 1400px) {
-  .brand > div { display: none; }
   .top { gap: 12px; }
   .kpis { gap: 12px; }
   .kpis > :not(.k-free):not(.k-wait):not(.k-arr):not(.k-dep) { display: none; }
