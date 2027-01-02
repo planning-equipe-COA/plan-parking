@@ -7,6 +7,7 @@
   const C = window.PlanCore, MAP = window.MAP_DATA, SD = window.STANDS_DATA, OPS = window.OPS_DATA;
   const STANDS = SD.STANDS, MUA = SD.MUA, PXM = SD.PX_PER_M;
   const $ = (id) => document.getElementById(id);
+  const DRAG = window.matchMedia("(hover: hover) and (pointer: fine)").matches ? 'draggable="true" ' : "";
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ESC[c]);
 
@@ -134,7 +135,7 @@
       return { gate: C.gateStands(st.entries.gates, v.porte), zone: zoneIds.get(first) || new Set(), hist: hist.get(leg.al) || new Map() };
     };
   }
-  const expectedZone = (v) => (v.cargo ? "Fret" : v.ga ? "Aviation Générale" : v.term === "T2" ? "Terminal 2" : v.term === "T1" ? "Terminal 1" : "");
+  const expectedZone = C.expectedZone;
   const bestSugg = (id) => { const l = st.sugg && st.sugg.get(id); return l && l[0] ? l[0] : null; };
   // Conflits encore à venir (fin après l'heure affichée), du plus proche au plus lointain
   const openConflicts = () => [...(st.conflicts || new Map()).values()].filter((c) => (c.until === undefined ? c.it.end : c.until) > st.t).sort((a, b) => a.it.start - b.it.start);
@@ -387,7 +388,7 @@
       .sort((a, b) => Math.abs(a.start - st.t) - Math.abs(b.start - st.t)).slice(0, 40).sort((a, b) => a.start - b.start);
     if (!st.unplaced.length) return "";
     return `<div class="tray"><span class="tray-lbl" title="Glisser un vol sur une case pour lui donner ce poste">À placer <b>${st.unplaced.length}</b></span><div class="tray-list">` +
-      (list.length ? list.map((it) => `<button class="dchip" draggable="true" data-drag="${esc(it.v.id)}" data-flight="${esc(it.v.id)}" title="Glisser sur un poste, ou clic pour ouvrir"><b>${fmtDayMin(it.v.r.arr ? it.start : it.end)}</b>${esc(it.v.r.arr ? it.v.vol : it.v.volDep)}<small>${esc(it.v.type || it.v.model || "?")}${it.v.porte ? " · porte " + esc(it.v.porte) : ""}${bestSugg(it.v.id) ? " · → " + esc(bestSugg(it.v.id).id) + " ?" : ""}</small></button>`).join("")
+      (list.length ? list.map((it) => `<button class="dchip" ${DRAG}data-drag="${esc(it.v.id)}" data-flight="${esc(it.v.id)}" title="Glisser sur un poste, ou clic pour ouvrir"><b>${fmtDayMin(it.v.r.arr ? it.start : it.end)}</b>${esc(it.v.r.arr ? it.v.vol : it.v.volDep)}<small>${esc(it.v.type || it.v.model || "?")}${it.v.porte ? " · porte " + esc(it.v.porte) : ""}${bestSugg(it.v.id) ? " · → " + esc(bestSugg(it.v.id).id) + " ?" : ""}</small></button>`).join("")
         : '<span class="tray-none">Aucun vol à placer dans les 6 h autour de l\'heure affichée.</span>') + "</div></div>";
   }
   function renderBoard(states) {
@@ -402,7 +403,7 @@
       for (const id of z.ids) {
         const x = states.get(id), ti = tileInfo(id, x);
         const guess = x.it && x.it.v.standFrom === "porte", cf = cs.has(id);
-        const drag = x.it && x.state === "occupied" ? ` draggable="true" data-drag="${esc(x.it.v.id)}" data-seg="${x.it.v.seg || 0}"` : "";
+        const drag = x.it && x.state === "occupied" ? ` ${DRAG}data-drag="${esc(x.it.v.id)}" data-seg="${x.it.v.seg || 0}"` : "";
         html += `<button class="tile s-${x.state}${x.it && towPhase(x.it, x.ph) ? " tow" : ""}${ti.soon ? " soon" : ""}${guess ? " guess" : ""}${cf ? " conf" : ""}${sel === id ? " sel" : ""}" data-stand="${esc(id)}"${drag} title="${esc((cf ? "⚠ Conflit à revoir sur ce poste. " : "") + (guess ? `D'après la porte ${x.it.v.porte} (à confirmer). ` : "") + ti.tip)}"><b>${esc(id)}</b><em>${esc(ti.l3)}</em><small>${esc(ti.l2)}</small></button>`;
       }
       html += "</div></section>";
@@ -703,7 +704,7 @@
         const route = tow ? `${esc(m.it.parking)} → ${esc(m.it.towTo)}` : m.kind === "arr" ? `de ${esc(f.origin || "?")}` : `vers ${esc(f.dest || "?")}`;
         const blk = !tow && fEntry(leg && leg.key).block ? '<i class="blk-ok" title="Bloc saisi">●</i>' : "";
         return (i === nextIdx ? '<div class="now-line"><span>maintenant</span></div>' : "") + (todo && !f.stand && bestSugg(f.id) ? '<div class="rwrap">' : "") +
-          `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" draggable="true" data-drag="${esc(f.id)}" data-seg="${f.seg || 0}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
+          `<button class="row ${m.kind}${past ? " past" : ""}${soon ? " soon" : ""}${selId === f.id ? " sel" : ""}" ${DRAG}data-drag="${esc(f.id)}" data-seg="${f.seg || 0}" data-flight="${esc(f.id)}" data-time="${m.t}" title="Clic : ouvrir · glisser sur un poste : placer">` +
           `<span class="row-time">${C.fmtTime(m.t)}${blk}</span><span class="row-kind">${tow ? "TRAC" : m.kind === "arr" ? "ARR" : "DEP"}</span>` +
           `<span class="row-main"><b>${esc(leg ? leg.n : "—")}</b><small>${esc(f.type || f.model || "type ?")} · ${esc(f.immat || "—")} · ${route}</small></span>` +
           standChip(f) + "</button>" + (todo && !f.stand && bestSugg(f.id) ? `<button class="sugg-ok" data-act="sugg-ok" data-id="${esc(f.id)}" title="Placer au ${esc(bestSugg(f.id).id)}">✓</button></div>` : "");
@@ -1217,7 +1218,7 @@
         toast(`${ks.length} porte${ks.length > 1 ? "s" : ""} importée${ks.length > 1 ? "s" : ""}` + (bad.length ? ` · ${bad.length} ligne${bad.length > 1 ? "s" : ""} à corriger` : "")); break; }
       case "gates": openGatesModal(); break;
       case "unlock": { const c = $("mCode").value; if (!c) break;
-        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(c); } else toast("Code refusé"); }).catch(() => toast("Code refusé")); break; }
+        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(c); } else toast("Code refusé"); }).catch((e) => toast(unlockError(e))); break; }
       case "sync-on": { const c = $("syCode").value; if (!c.trim()) break;
         $("syCode").value = "";
         if (window.planAPI.unlock && !hasInternal()) window.planAPI.unlock(c).then(applyInternal).catch(() => {}); // même code : ouvre aussi les données MUA
@@ -1243,6 +1244,7 @@
   }
   document.addEventListener("click", (e) => {
     const t = e.target instanceof Element ? e.target : null; if (!t) return;
+    if (Date.now() - TD.lastClick < 450) { e.preventDefault(); return; }
     const act = t.closest("[data-act]");
     if (act) { e.preventDefault(); onAction(act); return; }
     if (t === $("sourceModal")) { $("sourceModal").classList.add("hidden"); return; }
@@ -1434,6 +1436,8 @@
     rebuild(); refreshPanel(); renderSource();
     return true;
   }
+  // Le code n'est en cause que si le fichier a bien été lu
+  const unlockError = (e) => (e && e.why === "missing" ? "Données MUA pas encore publiées : ton code n'est pas en cause" : e && e.why === "offline" ? "Données MUA inaccessibles : vérifie le réseau et réessaie" : "Code refusé");
   function unlockHtml() {
     if (hasInternal() || !window.planAPI || !window.planAPI.unlock) return "";
     return `<div class="src-box lock"><b>Données MUA verrouillées</b><small>Sans elles : pas de types par poste, ni de neutralisations, ni de gabarits (les postes « libres » ne tiennent compte que de l'occupation). Code MUA de la Boîte à outils COA :</small>
@@ -1441,6 +1445,8 @@
   }
 
   // ── Glisser-déposer : un vol (liste, bac « à placer », case occupée) sur un poste (case du tableau ou poste du plan) ──
+  // Souris : glisser natif du navigateur. Doigt (iPad, iPhone) : appui long puis glisser (pointer events, plus bas).
+  const FINE = Boolean(DRAG);
   const findItem = (id, seg) => itemOf(id, seg) || st.unplaced.find((i) => i.v.id === id) || null;
   function dragOkStands(id, seg) {
     const it = findItem(id, seg); if (!it) return new Set();
@@ -1475,33 +1481,102 @@
     st.drag = null; st.dropStand = null; document.body.classList.remove("dragging");
     markDrop(); st.boardKey = ""; st.listKey = ""; st.dirty = true;
   }
-  document.addEventListener("dragstart", (e) => {
-    const el = e.target instanceof Element ? e.target.closest("[data-drag]") : null;
+  function beginDrag(el) {
     const r = el && rotById(el.dataset.drag);
-    if (!r) return;
+    if (!r) return null;
     const seg = el.dataset.seg || 0;
     st.drag = { id: r.id, seg, ok: dragOkStands(r.id, seg) };
-    e.dataTransfer.setData("text/plain", r.id); e.dataTransfer.effectAllowed = "move";
     document.body.classList.add("dragging"); markDrop(); st.dirty = true;
+    return r;
+  }
+  function overStand(id) { if (id !== st.dropStand) { st.dropStand = id; markDrop(); st.dirty = true; } }
+  document.addEventListener("dragstart", (e) => {
+    const el = e.target instanceof Element ? e.target.closest("[data-drag]") : null;
+    const r = beginDrag(el); if (!r) return;
+    e.dataTransfer.setData("text/plain", r.id); e.dataTransfer.effectAllowed = "move";
   });
   document.addEventListener("dragover", (e) => {
     if (!st.drag) return;
     const id = dropTarget(e);
     if (id) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
-    if (id !== st.dropStand) { st.dropStand = id; markDrop(); st.dirty = true; }
+    overStand(id);
   });
   document.addEventListener("drop", (e) => {
     if (!st.drag) return;
     e.preventDefault();
-    const id = dropTarget(e), seg = st.drag.seg, r = rotById(st.drag.id), ok = st.drag.ok.has(id), it = findItem(st.drag.id, seg);
+    finishDrop(dropTarget(e));
+  });
+  function finishDrop(id) {
+    const seg = st.drag.seg, r = rotById(st.drag.id), ok = st.drag.ok.has(id), it = findItem(st.drag.id, seg);
     endDrag();
     if (!id || !r) return;
     const why = it ? C.standConflict(id, it.v.type, it.start, it.end, conflictCtx(r.id, it.sp)) : "";
     const badType = it && ZONE_IDS.includes(id) && !C.compatibleStands(it.v.type, OPS, [id]).length;
     setStand(r, id, seg); commit();
     toast(`${r.arr ? r.arr.n : r.dep.n} placé au ${id}` + (ok ? "" : ` — ⚠ ${why || (badType ? "type non prévu sur ce poste" : "à vérifier")}`));
-  });
+  }
   document.addEventListener("dragend", () => { if (st.drag) endDrag(); });
+
+  // ── Glisser au doigt : appui long (350 ms) sur un vol, puis glisser sur une case ou un poste du plan ──
+  // Un glissé rapide avant la fin de l'appui reste un défilement de la liste. Pendant le glisser, une étiquette suit
+  // le doigt (au-dessus, pour rester visible) et la liste latérale se referme pour dégager le plan.
+  const TD = { el: null, id: 0, x: 0, y: 0, timer: 0, on: false, ghost: null, lastClick: 0 };
+  function touchDragCancel() { clearTimeout(TD.timer); TD.el = null; }
+  function touchPoint(x, y) {
+    const t = document.elementFromPoint(x, y);
+    const tile = t && t.closest("#board .tile[data-stand]");
+    if (tile) return tile.dataset.stand;
+    if (t === canvas && st.mode === "plan") { const r = canvas.getBoundingClientRect(); return pickStand(x - r.left, y - r.top); }
+    return null;
+  }
+  function ghostMove(x, y) {
+    const g = TD.ghost; if (!g) return;
+    g.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -135%)`;
+    const id = st.dropStand;
+    g.classList.toggle("ok", Boolean(id) && st.drag.ok.has(id)); g.classList.toggle("no", Boolean(id) && !st.drag.ok.has(id));
+    g.querySelector("i").textContent = id ? "→ " + id : "";
+  }
+  function touchDragStart() {
+    const el = TD.el; TD.el = null;
+    if (!el || !document.contains(el)) return;
+    const r = beginDrag(el); if (!r) return;
+    TD.on = true; TD.id = TD.pid;
+    document.body.classList.remove("side-open");
+    const it = findItem(r.id, st.drag.seg), v = it ? it.v : {};
+    const g = document.createElement("div"); g.className = "dghost";
+    g.innerHTML = `<b>${esc(v.vol || v.volDep || (r.arr ? r.arr.n : r.dep.n))}</b><small>${esc(v.type || v.model || "")}</small><i></i>`;
+    document.body.appendChild(g); TD.ghost = g; ghostMove(TD.x, TD.y);
+    try { el.releasePointerCapture && el.releasePointerCapture(TD.pid); } catch (e) { /* rien */ }
+  }
+  function touchDragEnd(drop) {
+    if (TD.ghost) TD.ghost.remove();
+    TD.ghost = null; TD.on = false; TD.lastClick = Date.now(); // le « clic » qui suit le lâcher n'ouvre rien
+    if (!st.drag) return;
+    if (drop) finishDrop(st.dropStand); else endDrag();
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (FINE && e.pointerType === "mouse") return; // souris : glisser natif
+    const el = e.target instanceof Element ? e.target.closest("[data-drag]") : null;
+    if (!el || TD.on) return;
+    TD.el = el; TD.pid = e.pointerId; TD.x = e.clientX; TD.y = e.clientY;
+    clearTimeout(TD.timer); TD.timer = setTimeout(touchDragStart, e.pointerType === "mouse" ? 0 : 350);
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (TD.el && !TD.on) { // doigt qui bouge avant l'appui long : défilement, pas de glisser
+      if (Math.hypot(e.clientX - TD.x, e.clientY - TD.y) > 10) touchDragCancel();
+      return;
+    }
+    if (!TD.on || e.pointerId !== TD.id) return;
+    TD.x = e.clientX; TD.y = e.clientY;
+    overStand(touchPoint(e.clientX, e.clientY)); ghostMove(e.clientX, e.clientY);
+    const b = $("board"); // vue Zones : défilement près des bords
+    if (st.mode === "board" && b) { const r = b.getBoundingClientRect(); if (e.clientY < r.top + 50) b.scrollTop -= 14; else if (e.clientY > r.bottom - 50) b.scrollTop += 14; }
+  });
+  document.addEventListener("pointerup", (e) => { if (TD.on && e.pointerId === TD.id) touchDragEnd(true); else touchDragCancel(); });
+  document.addEventListener("pointercancel", (e) => { if (TD.on && e.pointerId === TD.id) touchDragEnd(false); else touchDragCancel(); });
+  // pendant le glisser, la page ne défile pas ; pas de menu contextuel sur l'appui long
+  document.addEventListener("touchmove", (e) => { if (TD.on) e.preventDefault(); }, { passive: false });
+  document.addEventListener("contextmenu", (e) => { if (TD.on || TD.el) e.preventDefault(); });
 
   // ── Table portes → postes (portes au contact : 1 porte = 1 poste) ──
   const gateNorm = C.gateKey;

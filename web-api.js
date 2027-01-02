@@ -44,8 +44,10 @@
   let encCache = null;
   async function enc() {
     if (encCache) return encCache;
-    const r = await fetch("data/internal.enc", { cache: "no-cache" });
-    if (!r.ok) throw new Error("données internes non publiées");
+    let r;
+    try { r = await fetch("data/internal.enc", { cache: "no-cache" }); } catch (e) { throw Object.assign(new Error("pas de réseau"), { why: "offline" }); }
+    if (r.status === 404) throw Object.assign(new Error("données internes non publiées"), { why: "missing" });
+    if (!r.ok) throw Object.assign(new Error("HTTP " + r.status), { why: "offline" });
     return (encCache = await r.json());
   }
   async function decrypt(key, e) {

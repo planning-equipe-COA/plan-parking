@@ -463,3 +463,11 @@ body.solo .solo-bar { display: flex; align-items: center; gap: 8px; position: ab
 .gpaste { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0 16px 16px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
 .gpaste small { color: var(--muted); }
 .gpaste textarea { width: 100%; height: auto; padding: 8px 10px; font-size: 16px; line-height: 1.4; resize: vertical; }
+
+/* ── Glisser au doigt (iPad, iPhone) ── */
+[data-drag] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.dghost { position: fixed; left: 0; top: 0; z-index: 40; pointer-events: none; display: flex; align-items: baseline; gap: 6px; padding: 7px 11px; border-radius: 10px; background: #1e293b; border: 2px solid var(--accent); color: var(--text); box-shadow: 0 14px 34px rgba(0,0,0,0.55); font-size: 13px; white-space: nowrap; }
+.dghost small { color: var(--muted); font-size: 11px; }
+.dghost i { font-style: normal; font-weight: 800; }
+.dghost.ok { border-color: var(--free); } .dghost.ok i { color: #6ee7b7; }
+.dghost.no { border-color: #ef4444; } .dghost.no i { color: #fca5a5; }
