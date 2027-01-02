@@ -57,7 +57,8 @@
   // Voies de circulation et pistes (OpenStreetMap, data/taxi-data.js)
   const line2d = (pts) => new Path2D("M" + pts.map((p) => p[0] + " " + p[1]).join("L"));
   const taxi = TX ? {
-    ways: TX.taxiways.map((w) => line2d(w.pts)),
+    ways: TX.taxiways.filter((w) => !w.off).map((w) => line2d(w.pts)),
+    offWays: TX.taxiways.filter((w) => w.off).map((w) => line2d(w.pts)), // bretelles G7-G11 d'OSM, inconnues des opérations
     runways: TX.runways.map((r) => ({ path: line2d(r.pts), w: r.w })),
     // un libellé par voie, au milieu de son plus long tronçon
     refs: (() => {
@@ -252,6 +253,9 @@
     }
     ctx.strokeStyle = "rgba(250,204,21,0.42)"; ctx.lineWidth = Math.max(0.6, 1.1 / s);
     for (const p of taxi.ways) ctx.stroke(p);
+    ctx.strokeStyle = "rgba(148,163,184,0.22)"; ctx.setLineDash([6 * PXM, 6 * PXM]);
+    for (const p of taxi.offWays) ctx.stroke(p);
+    ctx.setLineDash([]);
     if (s >= 0.9) {
       ctx.strokeStyle = "rgba(250,204,21,0.85)"; ctx.lineWidth = 1.6 / s;
       const hw = 9 * PXM;
