@@ -54,13 +54,27 @@
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(e.iv) }, key, unb64(e.ct));
     return JSON.parse(new TextDecoder().decode(plain));
   }
+  // Le clavier de l'iPhone transforme parfois le code : apostrophes et guillemets typographiques, « -- » en « — »,
+  // majuscule en tête, espace insécable. On essaie le code tel quel, puis ces variantes.
+  const unsmart = (c) => c.normalize("NFC").replace(/[\u2018\u2019\u201B\u2032]/g, "'").replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+    .replace(/\u2014/g, "--").replace(/\u2013/g, "-").replace(/\u2026/g, "...").replace(/\u00A0/g, " ");
+  function codeVariants(code) {
+    const raw = String(code).trim(), out = [raw, raw.normalize("NFC"), unsmart(raw)];
+    for (const x of out.slice()) { out.push(x.charAt(0).toLowerCase() + x.slice(1), x.charAt(0).toUpperCase() + x.slice(1)); }
+    return [...new Set(out)];
+  }
   async function unlock(code) {
+    encCache = null; // toujours le fichier en ligne du moment (il a pu être republié depuis l'ouverture de l'appli)
     const e = await enc();
-    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(code).trim()), "PBKDF2", false, ["deriveKey"]);
-    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: unb64(e.salt), iterations: e.iter }, base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
-    const data = await decrypt(key, e); // code faux : exception (étiquette GCM invalide)
-    put(K.key, { salt: e.salt, k: b64(await crypto.subtle.exportKey("raw", key)) }); // l'appareil reste déverrouillé
-    return data;
+    for (const c of codeVariants(code)) {
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(c), "PBKDF2", false, ["deriveKey"]);
+      const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: unb64(e.salt), iterations: e.iter }, base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
+      let data; try { data = await decrypt(key, e); } catch (err) { continue; } // code faux : étiquette GCM invalide
+      put(K.key, { salt: e.salt, k: b64(await crypto.subtle.exportKey("raw", key)) }); // l'appareil reste déverrouillé
+      window.planAPI.lastCode = c; // la forme qui a marché : la synchro en tire la même clé que sur le Mac
+      return data;
+    }
+    throw Object.assign(new Error("code refusé"), { why: "code" });
   }
   async function getInternal() {
     const saved = get(K.key);

@@ -1218,11 +1218,13 @@
         toast(`${ks.length} porte${ks.length > 1 ? "s" : ""} importée${ks.length > 1 ? "s" : ""}` + (bad.length ? ` · ${bad.length} ligne${bad.length > 1 ? "s" : ""} à corriger` : "")); break; }
       case "gates": openGatesModal(); break;
       case "unlock": { const c = $("mCode").value; if (!c) break;
-        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(c); } else toast("Code refusé"); }).catch((e) => toast(unlockError(e))); break; }
+        window.planAPI.unlock(c).then((d) => { if (applyInternal(d)) { toast("Données MUA ouvertes"); openSourceModal(); if (!SY.on) syncEnable(window.planAPI.lastCode || c); } else toast("Code refusé"); }).catch((e) => toast(unlockError(e))); break; }
       case "sync-on": { const c = $("syCode").value; if (!c.trim()) break;
         $("syCode").value = "";
-        if (window.planAPI.unlock && !hasInternal()) window.planAPI.unlock(c).then(applyInternal).catch(() => {}); // même code : ouvre aussi les données MUA
-        syncEnable(c); break; }
+        if (window.planAPI.unlock && !hasInternal()) { // même code : ouvre aussi les données MUA, et la synchro prend la forme du code qui a marché
+          window.planAPI.unlock(c).then((d) => { applyInternal(d); syncEnable(window.planAPI.lastCode || c); }).catch(() => syncEnable(c));
+        } else syncEnable(c);
+        break; }
       case "sync-now": syncRound(); toast("Synchro…"); break;
       case "sugg-ok": { const rr = rotById(act.dataset.id), b = bestSugg(act.dataset.id); if (rr && b) { setRot(rr, "stand", b.id); commit(); toast(`${rr.arr ? rr.arr.n : rr.dep.n} placé au ${b.id}`); } break; }
       case "sugg-all": {
@@ -1420,7 +1422,7 @@
   function syncHtml() {
     if (!canSync() || st.demo) return "";
     if (!SY.on) return `<div class="src-box lock"><b>Synchro entre appareils</b><small>Partage les saisies (postes, blocs, liens, indisponibilités) et la table des portes entre iPhone, iPad, Mac et PC. Tout est chiffré avec le code MUA avant l'envoi : le relais de la Boîte à outils ne garde qu'un bloc illisible. Même code sur chaque appareil :</small>
-      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="syCode" type="password" autocomplete="current-password" placeholder="code MUA">${btn("Activer", "sync-on", {}, "prim")}</div></div>`;
+      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="syCode" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="code MUA">${btn("Activer", "sync-on", {}, "prim")}</div></div>`;
     const state = SY.err ? `<small class="err">${esc(SY.err)}</small>` : SY.ok ? `<small>Dernier échange ${esc(ago(SY.ok))}${SY.at ? ` · dernière saisie partagée ${esc(new Date(SY.at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }))} (heure de l'appareil)` : ""}</small>` : "<small>Premier échange en cours…</small>";
     return `<div class="src-box"><b>Synchro entre appareils activée</b><small>Saisies et table des portes partagées, chiffrées. Relecture toutes les 30 s ; une saisie part dans les 30 s.</small>${state}
       <div class="actions" style="padding-top:6px">${btn("Synchroniser maintenant", "sync-now")}${btn("Arrêter sur cet appareil", "sync-off")}</div></div>`;
@@ -1437,11 +1439,11 @@
     return true;
   }
   // Le code n'est en cause que si le fichier a bien été lu
-  const unlockError = (e) => (e && e.why === "missing" ? "Données MUA pas encore publiées : ton code n'est pas en cause" : e && e.why === "offline" ? "Données MUA inaccessibles : vérifie le réseau et réessaie" : "Code refusé");
+  const unlockError = (e) => (e && e.why === "missing" ? "Données MUA pas encore publiées : ton code n'est pas en cause" : e && e.why === "offline" ? "Données MUA inaccessibles : vérifie le réseau et réessaie" : "Code refusé : il faut exactement le code tapé sur le Mac pour publier (MUA_CODE)");
   function unlockHtml() {
     if (hasInternal() || !window.planAPI || !window.planAPI.unlock) return "";
-    return `<div class="src-box lock"><b>Données MUA verrouillées</b><small>Sans elles : pas de types par poste, ni de neutralisations, ni de gabarits (les postes « libres » ne tiennent compte que de l'occupation). Code MUA de la Boîte à outils COA :</small>
-      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="mCode" type="password" autocomplete="current-password" placeholder="code MUA">${btn("Déverrouiller", "unlock", {}, "prim")}</div></div>`;
+    return `<div class="src-box lock"><b>Données MUA verrouillées</b><small>Sans elles : pas de types par poste, ni de neutralisations, ni de gabarits (les postes « libres » ne tiennent compte que de l'occupation). Code : celui tapé sur le Mac pour publier (MUA_CODE) :</small>
+      <div class="gadd" style="padding:6px 0 0"><input class="tin" id="mCode" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="code MUA">${btn("Déverrouiller", "unlock", {}, "prim")}</div></div>`;
   }
 
   // ── Glisser-déposer : un vol (liste, bac « à placer », case occupée) sur un poste (case du tableau ou poste du plan) ──
