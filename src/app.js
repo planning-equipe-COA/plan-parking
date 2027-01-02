@@ -486,7 +486,7 @@
   function tileInfo(id, x) {
     const f = x.it ? x.it.v : null, nx = x.next;
     const who = f ? [[f.vol, f.volDep].filter(Boolean).join(" → "), f.type, f.immat].filter((v) => String(v || "").trim()).join(" · ") : "";
-    const nextTxt = nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${[flightTitle(nx.v, true), nx.v.type, nx.v.immat].filter(Boolean).join(" ")})` : "aucune arrivée prévue ensuite";
+    const nextTxt = nx && nx.sp && nx.sp.openStart ? `prochain avion au plus tard vers ${C.fmtTime(nx.start)}, arrivée non identifiée (départ ${[nx.v.volDep, nx.v.type, nx.v.immat].filter(Boolean).join(" ")})` : nx ? `prochaine arrivée ${C.fmtTime(nx.start)} (${[flightTitle(nx.v, true), nx.v.type, nx.v.immat].filter(Boolean).join(" ")})` : "aucune arrivée prévue ensuite";
     if (x.it && towPhase(x.it, x.ph)) return { l2: f.type || flightTitle(f, x.state === "arriving"), l3: "TRACT", tip: `Poste ${id} : tractage en cours ${x.it.towTo ? "vers le " + x.it.towTo : "depuis le " + x.it.towFrom}, ${who}` };
     switch (x.state) {
       case "occupied": return x.it.towTo ? { l2: "→ " + x.it.towTo, l3: tileTime(x.until), tip: `Poste ${id} occupé : ${who}, tracté vers le ${x.it.towTo} à ${hhmm(x.until)}` }

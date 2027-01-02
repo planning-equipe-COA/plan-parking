@@ -21,7 +21,8 @@
         const r = await fetch(RELAY, { cache: "no-store" });
         const j = await r.json();
         if (!r.ok || j.error) throw new Error(j.error || "HTTP " + r.status);
-        feed = { body: j, at: Date.now(), via: "relais", error: j.stale ? j.err || "liste ancienne" : null, stale: Boolean(j.stale) };
+        const body = window.PlanCore && feed && feed.body ? window.PlanCore.carryEvening(feed.body, j) : j;
+        feed = { body, at: Date.now(), via: "relais", error: j.stale ? j.err || "liste ancienne" : null, stale: Boolean(j.stale) };
         put(K.feed, feed);
       } catch (e) {
         const m = /Failed to fetch|Load failed|NetworkError/i.test(String(e && e.message)) ? "pas de réseau" : String((e && e.message) || e);
