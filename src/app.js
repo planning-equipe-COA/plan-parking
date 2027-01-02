@@ -154,10 +154,10 @@
     const E = st.entries;
     st.dayMs = C.dayStartOf(st.day);
     st.rots = C.buildRotations(st.flights, E);
-    const r = C.rotationItems(st.rots, E, st.dayMs, nowMs(), OPS.AIRCRAFT_DIMENSIONS);
-    st.items = r.items; st.unplaced = r.unplaced;
     st.unavSlots = C.unavailabilitySlots(E.unavs, st.dayMs);
     const cctx = { unavSlots: st.unavSlots, rules: OPS.NEUTRALIZATION, dims: OPS.AIRCRAFT_DIMENSIONS };
+    const r = C.rotationItems(st.rots, E, st.dayMs, nowMs(), OPS.AIRCRAFT_DIMENSIONS, { ctx: cctx, ops: OPS, ids: ZONE_IDS });
+    st.items = r.items; st.unplaced = r.unplaced;
     st.conflicts = C.findConflicts(st.items, cctx, OPS, ZONE_IDS);
     st.sugg = C.planSuggestions(st.unplaced, st.items, cctx, OPS, ZONE_IDS, suggestOpts());
     st.lastRebuild = Date.now();
