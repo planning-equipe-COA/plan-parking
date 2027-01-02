@@ -471,3 +471,15 @@ body.solo .solo-bar { display: flex; align-items: center; gap: 8px; position: ab
 .dghost i { font-style: normal; font-weight: 800; }
 .dghost.ok { border-color: var(--free); } .dghost.ok i { color: #6ee7b7; }
 .dghost.no { border-color: #ef4444; } .dghost.no i { color: #fca5a5; }
+
+/* ── iPhone / iPad tenus debout : invitation à passer en paysage (iOS ne permet pas de verrouiller l'orientation) ── */
+.rotate { display: none; }
+@media (orientation: portrait) and (hover: none) and (pointer: coarse) {
+  body:not(.portrait-ok) .rotate { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 30px; text-align: center; background: rgba(10,15,26,0.97); color: var(--text); }
+}
+.rotate h2 { margin: 0; font-size: 22px; }
+.rotate p { margin: 0; color: var(--muted); line-height: 1.5; max-width: 340px; }
+.rotate p small { font-size: 12px; opacity: 0.8; }
+.rot-phone { width: 46px; height: 78px; border: 3px solid var(--accent); border-radius: 10px; animation: rotPhone 2.4s ease-in-out infinite; }
+@keyframes rotPhone { 0%, 25% { transform: rotate(0); } 55%, 80% { transform: rotate(-90deg); } 100% { transform: rotate(0); } }
+@media (prefers-reduced-motion: reduce) { .rot-phone { animation: none; transform: rotate(-90deg); } }

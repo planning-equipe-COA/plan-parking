@@ -1225,6 +1225,7 @@
           window.planAPI.unlock(c).then((d) => { applyInternal(d); syncEnable(window.planAPI.lastCode || c); }).catch(() => syncEnable(c));
         } else syncEnable(c);
         break; }
+      case "portrait-ok": document.body.classList.add("portrait-ok"); try { sessionStorage.setItem("pp-portrait", "1"); } catch (e) { /* rien */ } resize(); break;
       case "sync-now": syncRound(); toast("Synchro…"); break;
       case "sugg-ok": { const rr = rotById(act.dataset.id), b = bestSugg(act.dataset.id); if (rr && b) { setRot(rr, "stand", b.id); commit(); toast(`${rr.arr ? rr.arr.n : rr.dep.n} placé au ${b.id}`); } break; }
       case "sugg-all": {
@@ -1646,6 +1647,7 @@
   // ── Démarrage ──
   $("standList").innerHTML = ALL_STANDS.map((id) => `<option value="${esc(id)}"></option>`).join("");
   $("typeList").innerHTML = Object.keys(OPS.AIRCRAFT_DIMENSIONS).map((t) => `<option value="${esc(t)}"></option>`).join("");
+  try { if (sessionStorage.getItem("pp-portrait")) document.body.classList.add("portrait-ok"); } catch (e) { /* rien */ }
   resize(); fit(); syncTime(); renderSource(); rebuild();
   canvas.style.cursor = "grab";
   // Aides de mise au point : index.html?demo=1&t=600 (démonstration figée à 10:00 Z)
